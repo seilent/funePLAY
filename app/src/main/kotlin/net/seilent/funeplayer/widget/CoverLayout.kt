@@ -23,7 +23,7 @@ class CoverText(val role: Role, val baseline: Int, val px: Int, val ppu: Float) 
 }
 
 class CoverLayout private constructor(val s: Scale) {
-    val g = NpLayout(s)
+    val g = NpLayout(s, album = false)
     val left: Int = s.left
     val widthPx: Int = s.widthPx
     val heightPx: Int = s.heightPx
