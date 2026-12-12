@@ -22,12 +22,16 @@ import net.seilent.funekit.api.engine.Priority
 import net.seilent.funekit.api.engine.ReplayGain
 import net.seilent.funekit.api.engine.Sound
 import net.seilent.funekit.api.engine.Tube
+import net.seilent.funekit.screens.host.rowKey
 import net.seilent.funekit.screens.music.hub.FAVORITES
 import net.seilent.funekit.screens.music.hub.songsLabel
 import net.seilent.funekit.screens.music.nowplaying.LyricsStyle
 import net.seilent.funekit.screens.music.nowplaying.NoSynced
+import net.seilent.funekit.screens.music.overlay.SheetKind
+import net.seilent.funekit.screens.music.overlay.word
 import net.seilent.funekit.screens.saver.KeepCharge
 import net.seilent.funekit.screens.saver.SaverMode
+import net.seilent.funekit.screens.settings.SettingFlag
 import net.seilent.funekit.screens.settings.SettingKind
 import net.seilent.funekit.screens.settings.SettingPivot
 import net.seilent.funekit.screens.settings.SettingRow
@@ -566,7 +570,7 @@ fun sleepRow(info: SettingsInfo): SettingRow {
 }
 
 private fun scrobbleRow(key: SettingKey, title: String, on: Boolean, user: String, note: String): SettingRow =
-    SettingRow(key.name, title, if (!on) OFF else user.ifEmpty { SIGN_IN }, SettingKind.Choice, note.ifEmpty { null }, shows = listOf(OFF, SIGN_IN))
+    SettingRow(key.name, title, if (!on) OFF else user.ifEmpty { SIGN_IN }, SettingKind.Choice, note.ifEmpty { null }, shows = listOf(OFF, SIGN_IN), flags = if (on && user.isNotEmpty()) setOf(SettingFlag.Account) else emptySet())
 
 fun settingRows(info: SettingsInfo): List<SettingPivot> {
     val sound = info.sound
@@ -762,7 +766,9 @@ class ActSheet(
     edit: String? = null,
     mixedTitle: Boolean = false,
     wrapLead: Boolean = false,
-) : SettingSheet(form, title, items, values, mixed, lead, readOnly, mixedRow, focus, mark, wrap, lift, confirm, edit, wrapLead = wrapLead, mixedTitle = mixedTitle)
+    kind: String = "",
+    keys: List<String> = emptyList(),
+) : SettingSheet(form, title, items, values, mixed, lead, readOnly, mixedRow, focus, mark, wrap, lift, confirm, edit, wrapLead = wrapLead, mixedTitle = mixedTitle, kind = kind, keys = keys)
 
 fun withheldSheet(key: SettingKey, info: SettingsInfo): ActSheet? = when {
     key == SettingKey.LyricsStyle && !info.offered.mv -> {
@@ -875,6 +881,7 @@ fun throughSheet(lists: List<Row>?, current: Listing?): ActSheet {
         listings.map { SettingsAct.ThroughList(it) },
         focus = max(0, mark),
         mark = mark,
+        keys = listOf(FAVORITES) + lists.map(::rowKey),
     )
 }
 
@@ -946,9 +953,9 @@ fun photoSheet(name: String, source: String, credit: String, block: Boolean = fa
     val verbs = photoVerbs(block, wrong, pick, picked)
     val items = verbs.map { it.first }
     val acts = verbs.map { it.second }
-    if (source.isEmpty()) return ActSheet(MenuForm.Sheet, name, items, acts, mixedTitle = true)
+    if (source.isEmpty()) return ActSheet(MenuForm.Sheet, name, items, acts, mixedTitle = true, kind = SheetKind.Artist.word)
     val lead = if (credit.isEmpty()) source else "$source, $credit"
-    return ActSheet(MenuForm.Sheet, name, listOf(lead) + items, listOf(null) + acts, mixed = listOf(true) + items.map { false }, lead = 1, mixedTitle = true)
+    return ActSheet(MenuForm.Sheet, name, listOf(lead) + items, listOf(null) + acts, mixed = listOf(true) + items.map { false }, lead = 1, mixedTitle = true, kind = SheetKind.Artist.word)
 }
 
 fun sourceSheet(s: SettingsSource, at: Int, size: Int, withheld: Boolean = false): ActSheet {
@@ -993,15 +1000,15 @@ fun blockedSheet(rows: List<SettingsBlock>): ActSheet {
     return ActSheet(MenuForm.Sheet, BLOCKED, rows.map { it.name }, rows.map { SettingsAct.AskUnblock(it) }, rows.map { it.line }, rows.map { true })
 }
 
-fun unblockSheet(b: SettingsBlock): ActSheet = ActSheet(MenuForm.Sheet, b.name, listOf(UNBLOCK), listOf(SettingsAct.Unblock(b)))
+fun unblockSheet(b: SettingsBlock): ActSheet = ActSheet(MenuForm.Sheet, b.name, listOf(UNBLOCK), listOf(SettingsAct.Unblock(b)), kind = SheetKind.Artist.word)
 
-fun noPhotoSheet(title: String): ActSheet = ActSheet(MenuForm.Sheet, title, listOf(PICK_PHOTO), listOf(SettingsAct.PickImage), mixedTitle = true)
+fun noPhotoSheet(title: String): ActSheet = ActSheet(MenuForm.Sheet, title, listOf(PICK_PHOTO), listOf(SettingsAct.PickImage), mixedTitle = true, kind = SheetKind.Artist.word)
 
 fun artistsSheet(title: String, names: List<String>): ActSheet =
-    ActSheet(MenuForm.Sheet, title, names, names.indices.map { SettingsAct.PickArtist(it) }, mixed = names.map { true }, mixedTitle = true)
+    ActSheet(MenuForm.Sheet, title, names, names.indices.map { SettingsAct.PickArtist(it) }, mixed = names.map { true }, mixedTitle = true, kind = SheetKind.Artist.word)
 
 fun pickSheet(name: String, withheld: Boolean = false): ActSheet {
-    if (!withheld) return ActSheet(MenuForm.Sheet, name, listOf(PASTE_LINK, BROWSE, FROM_GALLERY), listOf(SettingsAct.PasteLink, SettingsAct.BrowseArt, SettingsAct.GalleryArt))
+    if (!withheld) return ActSheet(MenuForm.Sheet, name, listOf(PASTE_LINK, BROWSE, FROM_GALLERY), listOf(SettingsAct.PasteLink, SettingsAct.BrowseArt, SettingsAct.GalleryArt), kind = SheetKind.Artist.word)
     val items = listOf(PICK_HELD, PASTE_LINK, BROWSE, FROM_GALLERY)
     return ActSheet(
         MenuForm.Sheet,
@@ -1012,10 +1019,11 @@ fun pickSheet(name: String, withheld: Boolean = false): ActSheet {
         lead = 1,
         focus = items.lastIndex,
         wrapLead = true,
+        kind = SheetKind.Artist.word,
     )
 }
 
-fun loadingSheet(name: String): ActSheet = ActSheet(MenuForm.Sheet, name, listOf(LOADING, CANCEL), listOf(null, SettingsAct.CancelPick), lead = 1)
+fun loadingSheet(name: String): ActSheet = ActSheet(MenuForm.Sheet, name, listOf(LOADING, CANCEL), listOf(null, SettingsAct.CancelPick), lead = 1, kind = SheetKind.Artist.word)
 
 fun pickedSheet(rows: List<SettingsPick>): ActSheet {
     if (rows.isEmpty()) return ActSheet(MenuForm.Sheet, PICKED, listOf(NO_PICKED), listOf(null), readOnly = true)
@@ -1033,10 +1041,11 @@ fun pickedRowSheet(p: SettingsPick, withheld: Boolean = false): ActSheet {
             lead = 1,
             focus = 1,
             wrapLead = true,
+            kind = SheetKind.Artist.word,
         )
     }
     val rows = listOfNotNull(UNDO_PICK to SettingsAct.UndoRow(p), (TRY_AGAIN to SettingsAct.TryAgain(p)).takeIf { p.broken })
-    return ActSheet(MenuForm.Sheet, p.name, rows.map { it.first }, rows.map { it.second })
+    return ActSheet(MenuForm.Sheet, p.name, rows.map { it.first }, rows.map { it.second }, kind = SheetKind.Artist.word)
 }
 
 fun creditsSheet(credits: List<SettingsCredit>): ActSheet {
