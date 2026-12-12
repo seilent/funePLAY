@@ -453,6 +453,8 @@ private:
     void rekey_books(const fd::Snapshot& s, const fd::Snapshot* was, const std::vector<std::string>& not_read);
     void repin_books(const fd::Snapshot& s);
     void history_from_log();
+    void reread_flac(const std::shared_ptr<const fd::Snapshot>& s, const std::string& data_dir, const std::string& err,
+                     const std::vector<w::Root>& listed);
     void load();
     void save_pins();
     void save_artists();
@@ -496,6 +498,7 @@ private:
     bool ready_ = false;
     bool start_scan_ = false;
     uint32_t scan_done0_ = 0;
+    std::string rules_due_;
     uint32_t seen_ = 0;
     std::vector<uint32_t> rebuilt_;
     Live live_;

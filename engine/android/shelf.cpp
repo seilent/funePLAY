@@ -14,6 +14,7 @@
 #include <unordered_set>
 
 #include "../funeos/player/audio/src/stretch.h"
+#include "../funeos/player/board/board.h"
 #include "../funeos/player/core/log.h"
 #include "../funeos/player/lib/index.h"
 #include "../funeos/player/lib/lrc.h"
@@ -59,6 +60,7 @@ constexpr size_t kArtWindow = 64u << 10;
 constexpr size_t kPlainKeep = 256;
 constexpr char kOldOggDir[] = "ogg";
 constexpr char kTreesDir[] = "trees";
+constexpr char kRulesFile[] = "scan-rules";
 constexpr size_t kListCap = 1u << 20;
 constexpr char kListUnread[] = "playlist unreadable";
 
@@ -1675,8 +1677,11 @@ bool Shelf::start(fd::Persist* persist)
     o.fs = &ghost_;
     std::string err;
     ghost_.load(persist_, c_.dir + "/" + kCuesFile);
-    ghost_.set_snapshot(fd::Snapshot::load(o.data_dir, &err));
-    bool scan_now = !roots_->list().empty() || access((o.data_dir + "/" + fd::kLibFile).c_str(), F_OK) == 0;
+    std::shared_ptr<const fd::Snapshot> snap = fd::Snapshot::load(o.data_dir, &err);
+    ghost_.set_snapshot(snap);
+    std::vector<w::Root> listed = roots_->list();
+    reread_flac(snap, o.data_dir, err, listed);
+    bool scan_now = !listed.empty() || access((o.data_dir + "/" + fd::kLibFile).c_str(), F_OK) == 0;
     {
         std::lock_guard<std::mutex> l(mu_);
         start_scan_ = scan_now;
@@ -1688,6 +1693,96 @@ bool Shelf::start(fd::Persist* persist)
         return false;
     started_ = true;
     return true;
+}
+
+void Shelf::reread_flac(const std::shared_ptr<const fd::Snapshot>& s, const std::string& data_dir,
+                        const std::string& err, const std::vector<w::Root>& listed)
+{
+    const char* rules = fd::scan_rules();
+    std::string had = fd::read_small(c_.dir + "/" + kRulesFile);
+    while (!had.empty() && (had.back() == '\n' || had.back() == '\r'))
+        had.pop_back();
+    if (had == rules)
+        return;
+    if (!s) {
+        if (access((data_dir + "/" + fd::kLibFile).c_str(), F_OK) != 0 && errno == ENOENT) {
+            rules_due_ = rules;
+            fd::log_info("funeplayer: scan rules %s: 0 flac lines queued, 0 dropped, 0 roots held\n", rules);
+        } else {
+            fd::log_info("funeplayer: scan rules %s: %s/%s did not load: %s, held\n", rules, data_dir.c_str(),
+                         fd::kLibFile, err.c_str());
+        }
+        return;
+    }
+    std::map<uint32_t, bool> up;
+    for (const w::Root& x : listed)
+        up[uint32_t(x.id)] = x.available;
+    std::set<uint32_t> held;
+    std::vector<std::pair<std::string, bool>> kept;
+    unsigned dropped = 0;
+    fd::PathRec r;
+    for (uint32_t i = 0; i < s->tracks(); i++) {
+        const fd::LibTrack& t = s->track(i);
+        if (fd::track_sub(t) || (i && s->track(i - 1).path == t.path))
+            continue;
+        bool bare = t.codec != uint8_t(fd::Codec::Flac) || !t.dur_ms;
+        if (!bare && !((t.flags & fd::kNoAlbumTag) && strcmp(s->str(t.artist), fd::kUnknownArtist) == 0))
+            continue;
+        if (!s->path(i, r) || r.path.find_first_of("\r\n") != std::string::npos)
+            continue;
+        size_t slash = r.path.rfind('/');
+        std::string name = slash == std::string::npos ? r.path : r.path.substr(slash + 1);
+        if (fd::format_of(name.c_str()) != fd::Format::Flac)
+            continue;
+        size_t dot = name.rfind('.');
+        if (!bare && (dot == std::string::npos || dot == 0 ? name : name.substr(0, dot)) != s->str(t.title))
+            continue;
+        auto at = up.find(root_number(r.path));
+        if (at == up.end()) {
+            dropped++;
+            continue;
+        }
+        if (at->second)
+            kept.emplace_back(r.path, t.kind != 0);
+        else
+            held.insert(at->first);
+    }
+    if (!kept.empty()) {
+        std::string path = data_dir + "/" + fd::kReparseFile;
+        std::vector<uint8_t> bytes;
+        if (access(path.c_str(), F_OK) == 0 ? !fd::read_file(path, bytes, fd::kLibCap) : errno != ENOENT) {
+            fd::log_info("funeplayer: scan rules %s: %s unreadable, held\n", rules, path.c_str());
+            return;
+        }
+        std::string out(bytes.begin(), bytes.end());
+        std::unordered_set<std::string> named;
+        for (size_t at = 0; at < out.size();) {
+            size_t end = out.find('\n', at);
+            std::string l = out.substr(at, end == std::string::npos ? std::string::npos : end - at);
+            at = end == std::string::npos ? out.size() : end + 1;
+            while (!l.empty() && l.back() == '\r')
+                l.pop_back();
+            if (l.size() > 2 && (l[0] == '0' || l[0] == '1') && l[1] == '\t')
+                named.insert(l.substr(2));
+        }
+        if (!out.empty() && out.back() != '\n')
+            out += '\n';
+        bool added = false;
+        for (const auto& k : kept)
+            if (named.insert(k.first).second) {
+                out += (k.second ? "1\t" : "0\t") + k.first + "\n";
+                added = true;
+            }
+        if (added && !fd::write_atomic(path, out.data(), out.size(), "", fd::board::kDataMode)) {
+            fd::log_info("funeplayer: scan rules %s: %s not written: %s, held\n", rules, path.c_str(),
+                         strerror(errno));
+            return;
+        }
+    }
+    if (held.empty() && !(listed.empty() && dropped))
+        rules_due_ = rules;
+    fd::log_info("funeplayer: scan rules %s: %u flac lines queued, %u dropped, %u roots held%s\n", rules,
+                 unsigned(kept.size()), dropped, unsigned(held.size()), listed.empty() ? ", no roots listed" : "");
 }
 
 void Shelf::stop()
@@ -2409,16 +2504,29 @@ bool Shelf::poll_scan()
             seen_ = std::max(seen_, done);
         }
     }
+    bool start_done = false, same = false;
     {
         std::lock_guard<std::mutex> l(mu_);
         if (start_scan_ && done > scan_done0_) {
             start_scan_ = false;
             ready_ = true;
+            start_done = true;
         }
-        if (now == scan_)
-            return false;
+        same = now == scan_;
         scan_ = now;
     }
+    if (start_done && !rules_due_.empty()) {
+        if (good && !lib_.last().partial) {
+            std::string line = rules_due_ + "\n";
+            if (fd::write_atomic(c_.dir + "/" + kRulesFile, line.data(), line.size(), "", fd::board::kDataMode))
+                fd::log_info("funeplayer: scan rules %s recorded\n", rules_due_.c_str());
+            else
+                fd::log_info("funeplayer: scan rules %s not recorded: %s\n", rules_due_.c_str(), strerror(errno));
+        }
+        rules_due_.clear();
+    }
+    if (same)
+        return false;
     refresh_names();
     return true;
 }
