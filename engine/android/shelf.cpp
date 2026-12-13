@@ -226,9 +226,13 @@ bool list_name_ok(const std::string& n)
     if (n.empty() || n.size() > 64 || !fd::utf8_valid(n.data(), n.size()) || n.front() == ' ' || n.front() == '.' ||
         n.back() == ' ' || n.back() == '.')
         return false;
-    for (unsigned char c : n)
-        if (c < 0x20 || c == 0x7f || strchr("/\\:*?\"<>|", c))
+    const char* p = n.data();
+    const char* end = p + n.size();
+    while (p < end) {
+        uint32_t c = fd::utf8_next(p, end);
+        if (fd::text_hidden(c) || (c < 0x80 && strchr("/\\:*?\"<>|", int(c))))
             return false;
+    }
     std::string stem = lower(n.substr(0, n.find('.')));
     if (stem == "con" || stem == "prn" || stem == "aux" || stem == "nul")
         return false;
