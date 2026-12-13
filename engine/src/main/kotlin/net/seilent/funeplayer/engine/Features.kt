@@ -2,6 +2,7 @@ package net.seilent.funeplayer.engine
 
 import net.seilent.funekit.artist.ArtPicks
 import net.seilent.funekit.artist.Listen
+import net.seilent.funekit.artist.Lrclib
 import net.seilent.funekit.artist.LyricSources
 import net.seilent.funekit.artist.LyricsFileException
 import net.seilent.funekit.core.Lrc
@@ -17,6 +18,8 @@ import net.seilent.funeplayer.wire.Answer
 import net.seilent.funeplayer.wire.ArtUse
 import net.seilent.funeplayer.wire.Call
 import net.seilent.funeplayer.wire.Fault
+import net.seilent.funeplayer.wire.HandHit
+import net.seilent.funeplayer.wire.HandRound
 import net.seilent.funeplayer.wire.Item
 import net.seilent.funeplayer.wire.PhotoCredit
 import net.seilent.funeplayer.wire.PhotoRef
@@ -37,6 +40,9 @@ class Features(
     private val stored: () -> ScrobbleView,
     store: (Long, String) -> Boolean,
     del: (Long) -> Boolean,
+    hand: (Long, String) -> Int,
+    private val handed: (Long) -> Boolean,
+    private val search: (String, String) -> List<Lrclib.Hit>?,
     private val fetchAtStart: () -> Boolean,
     private val keepFetch: (Boolean) -> Unit,
     chain: (PlayerLyrics.Ask) -> PlayerLyrics.Found,
@@ -97,7 +103,7 @@ class Features(
         photos?.onBrowse = { b -> synchronized(lock) { sink(NativeEvent.Change(b)) } }
     }
 
-    val lyrics = PlayerLyrics(store, del, ::onLyrics, chain, { onLyrics(::poked) }, false, log, ::unmark)
+    val lyrics = PlayerLyrics(store, del, hand, ::onLyrics, chain, { onLyrics(::poked) }, false, log, ::unmark)
 
     override fun listen(sink: (NativeEvent) -> Unit) {
         synchronized(lock) { this.sink = sink }
@@ -122,6 +128,7 @@ class Features(
                 if (!onScrobbles { answer(id, { scrobble(call) }) { scrobbleItem() } }) refuse(id)
             is Call.LyricsFetch -> if (!onLyrics { answer(id, { fetch(call.on) }) { lyricsItem() } }) refuse(id)
             is Call.LyricSource, is Call.LyricMove -> if (!onLyrics { answer(id, { source(call) }) { lyricsItem() } }) refuse(id)
+            is Call.LyricPick -> answer(id, { lyrics.pick(call.track, call.hit.text) }) { lyricsItem() }
             is Call.ArtistPhoto -> answer(id, { photoSwitch(call.on) }) { photoItem() }
             is Call.ArtBlock, is Call.ArtUnblock, is Call.ArtSources, is Call.ArtKey, is Call.ArtClear, is Call.ArtBrowse, is Call.ArtStop, is Call.ArtPick,
             is Call.ArtUndoPick, is Call.ArtTryAgain -> act(id, call)
@@ -223,7 +230,23 @@ class Features(
         Query.ArtUsage -> photos?.usage() ?: Answer.ArtUsage(ArtUse(0, 0), emptyMap())
         is Query.Browse -> photos?.tiles(query.session, query.from) ?: Answer.Browse(emptyList(), emptyList(), true)
         is Query.PickFor -> pickFor(generation, query)
+        is Query.LyricSearch -> handSearch(query)
         else -> inner.query(generation, query)
+    }
+
+    private fun handOn(): Boolean = lyrics.fetch && (choice?.now ?: LyricSources()).lrclib
+
+    private fun handSearch(q: Query.LyricSearch): Answer.LyricHits {
+        if (!handOn()) return Answer.LyricHits(emptyList(), HandRound.Done)
+        val found = try {
+            search(q.title, q.artist) ?: return Answer.LyricHits(emptyList(), HandRound.Done)
+        } catch (e: IOException) {
+            log("lyric search: ${e.javaClass.simpleName}")
+            return Answer.LyricHits(emptyList(), HandRound.Offline)
+        }
+        val hits = found.filter { PlayerLyrics.storable(it.text) }.distinctBy { it.id }.map { HandHit(it.id.toString(), it.title, it.artist, it.durationMs, it.text) }
+        log("lyric search: ${found.size} found, ${hits.size} kept")
+        return Answer.LyricHits(hits, HandRound.Done)
     }
 
     override fun art(generation: Long, ref: ArtRef, maxSide: Int): ArtFile? = inner.art(generation, ref, maxSide)
@@ -487,7 +510,7 @@ class Features(
     }
 
     private fun lyricsItem() =
-        Item.LyricsState(lyrics.fetch, lyrics.revision, choice?.now?.let { s -> s.order.map { it to s.on(it) } }.orEmpty())
+        Item.LyricsState(lyrics.fetch, lyrics.revision, choice?.now?.let { s -> s.order.map { it to s.on(it) } }.orEmpty(), handOn())
 
     private fun drain() {
         if (now() < retryAt) return later(retryAt - now())
@@ -557,7 +580,7 @@ class Features(
     private fun marked(asks: List<PlayerLyrics.Ask>): List<PlayerLyrics.Ask> {
         val n = second ?: return emptyList()
         return try {
-            asks.filter { n.marked(it.query.key) != null }
+            asks.filter { !handed(it.track) && n.marked(it.query.key) != null }
         } catch (e: LyricsFileException) {
             log("nemix marker: $e")
             emptyList()

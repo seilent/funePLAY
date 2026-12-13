@@ -126,7 +126,8 @@ object Engines {
         )
         val breakers = LyricBreakers()
         val f = Features(
-            jni, jni::plays, scrobbles, { Scrobbles.stored(scrobblePrefs, pair) }, jni::lyricPut, jni::lyricDel, { prefs.getBoolean(FETCH, FETCH_DEFAULT) },
+            jni, jni::plays, scrobbles, { Scrobbles.stored(scrobblePrefs, pair) }, jni::lyricPut, jni::lyricDel, jni::lyricPick, jni::lyricPicked,
+            { t, a -> lrclib.search(t, a, null) }, { prefs.getBoolean(FETCH, FETCH_DEFAULT) },
             { prefs.edit().putBoolean(FETCH, it).commit() },
             { PlayerLyrics.ask(it, sources(), { q -> lrclib.get(q, run = null) }, netease?.let { n -> { q: Lrclib.Query -> n.get(q, null) } }, breakers::open, breakers::result, log) },
             breakers,

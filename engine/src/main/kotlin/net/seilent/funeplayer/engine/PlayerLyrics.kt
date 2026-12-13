@@ -5,10 +5,13 @@ import net.seilent.funekit.artist.LyricChain
 import net.seilent.funekit.artist.LyricSources
 import net.seilent.funekit.artist.LyricsFileException
 import net.seilent.funekit.core.Lrc
+import net.seilent.funeplayer.wire.HandPick
+import net.seilent.funeplayer.wire.Reply
 
 class PlayerLyrics(
     private val store: (Long, String) -> Boolean,
     private val del: (Long) -> Boolean,
+    private val hand: (Long, String) -> Int,
     private val run: (() -> Unit) -> Boolean,
     private val chain: (Ask) -> Found,
     private val poke: () -> Unit,
@@ -159,6 +162,22 @@ class PlayerLyrics(
         return true
     }
 
+    fun pick(track: Long, text: String): Reply.LyricPicked {
+        if (!storable(text)) return Reply.LyricPicked(HandPick.Empty, null)
+        return when (val code = hand(track, text)) {
+            LRC_OK -> {
+                synchronized(lock) { revision++ }
+                poke()
+                Reply.LyricPicked(HandPick.Done, null)
+            }
+            LRC_OWN -> Reply.LyricPicked(HandPick.Toast, OWN_STAYS)
+            else -> {
+                log("lyric pick $track: $code")
+                Reply.LyricPicked(HandPick.Toast, UNSAVED)
+            }
+        }
+    }
+
     private fun work() {
         val (a, g) = synchronized(lock) {
             posted = false
@@ -201,21 +220,25 @@ class PlayerLyrics(
 
     private fun save(track: Long, text: String): Boolean = fits(text) && store(track, text)
 
-    private fun fits(text: String): Boolean {
-        val body = text.encodeToByteArray()
-        if (body.size > Lrc.CAP) return false
-        val p = Lrc.parse(body)
-        return !p.cut && p.have != Lrc.Have.None
-    }
-
-    private fun synced(text: String): Boolean = Lrc.parse(text.toByteArray(Charsets.UTF_8)).have == Lrc.Have.Synced
-
     companion object {
         const val SETTLE_MS = 1500L
         const val COPIES = 16
         const val REASKS = 2
         const val UNSAVED = "lyrics not saved"
         const val OWN_STAYS = "own lyrics stay"
+        private const val LRC_OK = 0
+        private const val LRC_OWN = -1
+
+        fun storable(text: String): Boolean = synced(text) && fits(text)
+
+        private fun fits(text: String): Boolean {
+            val body = text.encodeToByteArray()
+            if (body.size > Lrc.CAP) return false
+            val p = Lrc.parse(body)
+            return !p.cut && p.have != Lrc.Have.None
+        }
+
+        private fun synced(text: String): Boolean = Lrc.parse(text.toByteArray(Charsets.UTF_8)).have == Lrc.Have.Synced
 
         fun ask(
             a: Ask,
