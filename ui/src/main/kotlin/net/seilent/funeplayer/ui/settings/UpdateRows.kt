@@ -33,16 +33,17 @@ fun updateSheet(v: UpdateView, onRelease: Boolean = false): ActSheet {
     val check = if (v.holds || v.status == CHECKING) SettingsAct.Line else SettingsAct.UpdateCheck
     val release = releaseTitle(v)
     val tap = if (v.downloading || (v.newer == true && !v.holds)) SettingsAct.UpdateAsk else SettingsAct.Line
+    val items = line + CHECK + listOfNotNull(release)
     return ActSheet(
         MenuForm.Sheet,
         UPDATE,
-        line + CHECK + listOfNotNull(release),
+        items,
         line.map { null } + check + listOfNotNull(release?.let { tap }),
         line.map { "" } + v.status + listOfNotNull(release?.let { updateValue(v) }),
         line.map { false } + false + listOfNotNull(release?.let { true }),
         lead = line.size,
         focus = if (onRelease && release != null) line.size + 1 else -1,
-        wrapLead = true,
+        splits = items.map { true },
     )
 }
 

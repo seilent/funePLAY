@@ -768,7 +768,8 @@ class ActSheet(
     wrapLead: Boolean = false,
     kind: String = "",
     keys: List<String> = emptyList(),
-) : SettingSheet(form, title, items, values, mixed, lead, readOnly, mixedRow, focus, mark, wrap, lift, confirm, edit, wrapLead = wrapLead, mixedTitle = mixedTitle, kind = kind, keys = keys)
+    splits: List<Boolean> = emptyList(),
+) : SettingSheet(form, title, items, values, mixed, lead, readOnly, mixedRow, focus, mark, wrap, lift, confirm, edit, wrapLead = wrapLead, mixedTitle = mixedTitle, kind = kind, keys = keys, splits = splits)
 
 fun withheldSheet(key: SettingKey, info: SettingsInfo): ActSheet? = when {
     key == SettingKey.LyricsStyle && !info.offered.mv -> {
