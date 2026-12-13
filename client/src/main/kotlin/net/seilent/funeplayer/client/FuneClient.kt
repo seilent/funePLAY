@@ -20,6 +20,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -28,6 +29,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -50,6 +52,11 @@ import net.seilent.funekit.api.Library
 import net.seilent.funekit.api.LibraryState
 import net.seilent.funekit.api.LibraryView
 import net.seilent.funekit.api.Listing
+import net.seilent.funekit.api.LyricFind
+import net.seilent.funekit.api.LyricHit
+import net.seilent.funekit.api.LyricPicked
+import net.seilent.funekit.api.LyricRound
+import net.seilent.funekit.api.LyricSearch
 import net.seilent.funekit.api.Lyrics
 import net.seilent.funekit.api.NoCard
 import net.seilent.funekit.api.NoSpace
@@ -93,6 +100,9 @@ import net.seilent.funeplayer.wire.CallP
 import net.seilent.funeplayer.wire.DeleteOffer
 import net.seilent.funeplayer.wire.EventP
 import net.seilent.funeplayer.wire.Fault
+import net.seilent.funeplayer.wire.HandHit
+import net.seilent.funeplayer.wire.HandPick
+import net.seilent.funeplayer.wire.HandRound
 import net.seilent.funeplayer.wire.IFune
 import net.seilent.funeplayer.wire.IFuneListener
 import net.seilent.funeplayer.wire.Item
@@ -173,6 +183,7 @@ class FuneClient(
     private val _fetch = MutableStateFlow(false)
     private val _lyrics = MutableStateFlow(0L)
     private val _sources = MutableStateFlow(emptyList<Pair<String, Boolean>>())
+    private val _search = MutableStateFlow(false)
     private val _photoOn = MutableStateFlow(false)
     private val _photoRev = MutableStateFlow(0L)
     private val _art = MutableStateFlow(ArtView())
@@ -250,6 +261,16 @@ class FuneClient(
                     log("art close: $e")
                 }
             }
+        }
+    }
+
+    suspend fun lyricPick(track: Long, hit: HandHit): LyricPicked {
+        val r = call(Call.LyricPick(track, hit)) as Reply.LyricPicked
+        return when (r.answer) {
+            HandPick.Done -> LyricPicked.Done
+            HandPick.Empty -> LyricPicked.Empty
+            HandPick.Offline -> LyricPicked.Offline
+            HandPick.Toast -> LyricPicked.Toast(r.line.orEmpty())
         }
     }
 
@@ -785,17 +806,43 @@ class FuneClient(
     }
 
     private inner class ClientLyrics : Lyrics {
+        private val own: MutableSet<Long> = ConcurrentHashMap.newKeySet()
+
         override val fetch: StateFlow<Boolean> = _fetch.asStateFlow()
 
         override val revision: StateFlow<Long> = _lyrics.asStateFlow()
 
         override suspend fun setFetch(on: Boolean) = done(Call.LyricsFetch(on))
 
-        override suspend fun lyrics(track: Long): String? = (live(Query.LyricText(track)) as Answer.Text).text
+        override suspend fun lyrics(track: Long): String? {
+            val a = live(Query.LyricText(track)) as Answer.Text
+            if (a.own) own += track else own -= track
+            return a.text
+        }
 
         override suspend fun offsetMs(track: Long): Int = (live(Query.Offset(track)) as Answer.Number).value
 
         override suspend fun setOffset(track: Long, ms: Int) = done(Call.SetOffset(track, ms))
+
+        override fun search(track: Long): LyricSearch? = if (_search.value && track !in own) HandSearch(track) else null
+    }
+
+    private inner class HandSearch(private val track: Long) : LyricSearch {
+        @Volatile
+        private var held: Map<String, HandHit> = emptyMap()
+
+        override fun search(title: String, artist: String): Flow<LyricFind> = flow {
+            emit(LyricFind(emptyList(), LyricRound.Loading))
+            val a = live(Query.LyricSearch(track, title, artist)) as Answer.LyricHits
+            held = a.hits.associateBy { it.key }
+            if (a.round == HandRound.Gone) throw Disconnected()
+            emit(LyricFind(a.hits.map { LyricHit(it.title, it.artist, it.durationMs, it.key) }, if (a.round == HandRound.Offline) LyricRound.Offline else LyricRound.Done))
+        }
+
+        override suspend fun store(hit: LyricHit): LyricPicked {
+            val h = held[hit.key] ?: return LyricPicked.Empty
+            return lyricPick(track, h)
+        }
     }
 
     private inner class ClientFetch : LyricFetch {
@@ -989,6 +1036,7 @@ class FuneClient(
                         _fetch.value = i.fetch
                         _lyrics.value = i.revision
                         _sources.value = i.sources
+                        _search.value = i.search
                     }
                     is Item.OutputsState -> _outputs.value = i.outputs
                     is Item.PhotoState -> {
