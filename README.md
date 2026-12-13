@@ -22,7 +22,7 @@ playing, your pins, history and new albums.
 - App list with letter headers: swipe left from home
 - Letter jump: drag along the right edge of the app list or a music list
 - App menu: hold an app to pin it, add it to home, rename it, pick its icon or hide it
-- Lockscreen: Settings > SCREENS > LOCKSCREEN. On Android 10 and up it needs funePLAY as home
+- Lockscreen: Settings > SCREENS > LOCKSCREEN. On Android 10 and up, set funePLAY as your home app to use it
 
 ## Library
 
