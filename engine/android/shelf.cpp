@@ -40,6 +40,9 @@ constexpr char kListsFile[] = "lists.bin";
 constexpr char kNamesFile[] = "list-names.bin";
 constexpr char kOffsetsFile[] = "lyroff.bin";
 constexpr char kCuesFile[] = "cues.bin";
+constexpr char kSameFile[] = "art-same.bin";
+constexpr size_t kSameMax = 16384;
+constexpr size_t kSameWindow = 64;
 constexpr char kLibDir[] = "lib";
 constexpr char kListName[] = "playlist ";
 constexpr int64_t kNsPerMs = 1000000;
@@ -298,6 +301,11 @@ std::string art_key(const std::string& path, int64_t offset, int64_t length, con
            ":" + std::to_string(int64_t(sb.st_mtim.tv_sec)) + "." + std::to_string(int64_t(sb.st_mtim.tv_nsec));
 }
 
+std::string box_key(const std::string& key, int side)
+{
+    return key + "\n" + std::to_string(side) + "\nbox";
+}
+
 std::vector<std::string> mbids_of(const std::string& joined, size_t artists)
 {
     std::vector<std::string> ids;
@@ -337,6 +345,26 @@ bool read_at(int f, int64_t at, uint8_t* p, size_t n)
         got += size_t(r);
     }
     return true;
+}
+
+bool same_picture(int a, int64_t a_off, int b, int64_t b_off, int64_t len)
+{
+    if (len <= 0)
+        return false;
+    size_t n = size_t(std::min<int64_t>(int64_t(kSameWindow), len));
+    uint8_t x[kSameWindow], y[kSameWindow];
+    for (int64_t k = 1; k <= 3; k++) {
+        int64_t at = (len - int64_t(n)) * k / 4;
+        if (!read_at(a, a_off + at, x, n) || !read_at(b, b_off + at, y, n) || memcmp(x, y, n) != 0)
+            return false;
+    }
+    return true;
+}
+
+SamePair same_pair(const fd::Snapshot& s, uint32_t t, const SameSide& track)
+{
+    const fd::LibAlbum& al = s.album(s.track(t).album);
+    return SamePair{track, {s.track(al.art_track).id, al.art_mtime, al.art_size}};
 }
 
 bool write_all(int f, const std::vector<uint8_t>& b)
@@ -768,11 +796,79 @@ int RootFs::unlink(const std::string& path, int64_t) const
     return err == ENOENT ? 0 : err;
 }
 
-View::View(uint32_t gen, std::shared_ptr<const fd::Snapshot> snap, std::shared_ptr<const fd::Folders> folders,
-           std::shared_ptr<const fd::PlaylistSet> lists, std::vector<uint32_t> newest, std::string tree,
-           std::shared_ptr<const fd::AlbumArtistList> artists)
-    : gen_(gen), snap_(std::move(snap)), folders_(std::move(folders)), lists_(std::move(lists)),
-      newest_(std::move(newest)), tree_(std::move(tree))
+bool SameArt::held(const SamePair& p) const
+{
+    auto it = same_.find(p.track.id);
+    return it != same_.end() && it->second == p;
+}
+
+bool SameArt::has(uint64_t track) const
+{
+    std::lock_guard<std::mutex> l(mu_);
+    return same_.count(track) != 0;
+}
+
+bool SameArt::same_as(const SamePair& p) const
+{
+    std::lock_guard<std::mutex> l(mu_);
+    return held(p);
+}
+
+void SameArt::mark_same(const SamePair& p)
+{
+    std::lock_guard<std::mutex> l(mu_);
+    if (held(p))
+        return;
+    if (same_.size() >= kSameMax && !same_.count(p.track.id))
+        same_.erase(same_.begin());
+    same_[p.track.id] = p;
+    dirty_ = true;
+}
+
+void SameArt::load(w::Reader& in)
+{
+    std::lock_guard<std::mutex> l(mu_);
+    int32_t n = in.i32();
+    for (int32_t i = 0; i < n && in.ok() && same_.size() < kSameMax; i++) {
+        SamePair p;
+        p.track.id = uint64_t(in.i64());
+        p.track.mtime = in.i64();
+        p.track.size = in.i64();
+        p.album.id = uint64_t(in.i64());
+        p.album.mtime = in.i64();
+        p.album.size = in.i64();
+        if (in.ok())
+            same_[p.track.id] = p;
+    }
+}
+
+bool SameArt::take(std::vector<uint8_t>& out)
+{
+    w::Writer o;
+    {
+        std::lock_guard<std::mutex> l(mu_);
+        if (!dirty_)
+            return false;
+        dirty_ = false;
+        o.i32(int32_t(same_.size()));
+        for (const auto& e : same_) {
+            o.i64(int64_t(e.second.track.id));
+            o.i64(e.second.track.mtime);
+            o.i64(e.second.track.size);
+            o.i64(int64_t(e.second.album.id));
+            o.i64(e.second.album.mtime);
+            o.i64(e.second.album.size);
+        }
+    }
+    out = seal_store(o);
+    return true;
+}
+
+View::View(uint32_t gen, std::shared_ptr<const fd::Snapshot> snap, std::shared_ptr<const SameArt> same,
+           std::shared_ptr<const fd::Folders> folders, std::shared_ptr<const fd::PlaylistSet> lists,
+           std::vector<uint32_t> newest, std::string tree, std::shared_ptr<const fd::AlbumArtistList> artists)
+    : gen_(gen), snap_(std::move(snap)), same_(std::move(same)), folders_(std::move(folders)),
+      lists_(std::move(lists)), newest_(std::move(newest)), tree_(std::move(tree))
 {
     const fd::Snapshot& s = *snap_;
     tracks_.reserve(s.tracks());
@@ -1205,10 +1301,45 @@ w::Opt<w::ArtRef> View::art_of_album(uint32_t a) const
     return r;
 }
 
+bool View::shares_album(uint32_t t, const fd::PathRec* rec) const
+{
+    const fd::Snapshot& s = *snap_;
+    const fd::LibTrack& tr = s.track(t);
+    w::Opt<w::ArtRef> al = art_of_album(tr.album);
+    if (!al.on || !al.v.embedded)
+        return false;
+    const fd::LibAlbum& a = s.album(tr.album);
+    if (s.track(a.art_track).path == tr.path && tr.art_off == a.art_off)
+        return true;
+    if (!same_->has(tr.id))
+        return false;
+    SameSide side;
+    bool known = false;
+    {
+        std::lock_guard<std::mutex> l(sides_mu_);
+        auto it = sides_.find(t);
+        known = it != sides_.end();
+        if (known)
+            side = it->second;
+    }
+    if (!known) {
+        fd::PathRec read;
+        if (!rec) {
+            if (!s.path(t, read))
+                return false;
+            rec = &read;
+        }
+        side = SameSide{tr.id, rec->mtime, rec->size};
+        std::lock_guard<std::mutex> l(sides_mu_);
+        sides_.emplace(t, side);
+    }
+    return same_->same_as(same_pair(s, t, side));
+}
+
 w::Opt<w::ArtRef> View::art_of_track(uint32_t t) const
 {
     const fd::LibTrack& tr = snap_->track(t);
-    if (tr.art_kind && tr.art_len) {
+    if (tr.art_kind && tr.art_len && !shares_album(t)) {
         w::ArtRef r;
         r.track = int64_t(tr.id);
         r.offset = int64_t(tr.art_off);
@@ -1535,8 +1666,8 @@ bool Shelf::start(fd::Persist* persist)
     }
     if (access((c_.dir + "/" + kHistoryFile).c_str(), F_OK) != 0)
         history_from_log();
-    publish(std::make_shared<View>(1, fd::Snapshot::empty(), nullptr, nullptr, std::vector<uint32_t>{}, c_.tree,
-                                   nullptr));
+    publish(std::make_shared<View>(1, fd::Snapshot::empty(), same_, nullptr, nullptr, std::vector<uint32_t>{},
+                                   c_.tree, nullptr));
     fd::ScanOptions o;
     o.root = c_.tree;
     o.data_dir = c_.dir + "/" + kLibDir;
@@ -1564,6 +1695,7 @@ void Shelf::stop()
         return;
     started_ = false;
     lib_.stop();
+    flush_same();
     crashrec::scan_clear();
 }
 
@@ -1614,6 +1746,13 @@ void Shelf::load()
             if (in.ok())
                 live_.offsets.push_back({id, ms});
         }
+    }
+    std::string same = c_.dir + "/" + kSameFile;
+    if (read_store(same, b)) {
+        w::Reader in(b.data(), b.size());
+        same_->load(in);
+    } else if (access(same.c_str(), F_OK) == 0) {
+        fd::log_info("funeplayer: %s is bad, the same picture record starts empty\n", same.c_str());
     }
 }
 
@@ -2103,8 +2242,8 @@ std::string Shelf::root_name(const std::string& uri) const
 std::shared_ptr<const View> Shelf::relist(const View& at, std::shared_ptr<const fd::PlaylistSet> lists,
                                           std::shared_ptr<const fd::AlbumArtistList> list)
 {
-    auto v = std::make_shared<View>(generation() + 1, at.snap_ptr(), at.folders_ptr(), std::move(lists), at.newest(),
-                                    c_.tree, std::move(list));
+    auto v = std::make_shared<View>(generation() + 1, at.snap_ptr(), same_, at.folders_ptr(), std::move(lists),
+                                    at.newest(), c_.tree, std::move(list));
     merge_trees(*v);
     publish(v);
     return v;
@@ -2217,7 +2356,7 @@ bool Shelf::take()
     std::shared_ptr<const View> was = current();
     refresh_names();
     uint32_t gen = generation() + 1;
-    auto v = std::make_shared<View>(gen, s, folders, lists_, std::move(newest), c_.tree, std::move(artists));
+    auto v = std::make_shared<View>(gen, s, same_, folders, lists_, std::move(newest), c_.tree, std::move(artists));
     merge_trees(*v);
     publish(v);
     {
@@ -3087,6 +3226,13 @@ void Shelf::log_tick(int64_t now_ms)
     log_.tick(now_ms);
 }
 
+void Shelf::flush_same()
+{
+    std::vector<uint8_t> b;
+    if (same_->take(b))
+        write_store(persist_, c_.dir + "/" + kSameFile, std::move(b));
+}
+
 std::vector<std::string> Shelf::list_tick()
 {
     std::vector<std::string> out;
@@ -3838,11 +3984,11 @@ bool Shelf::art(uint32_t gen, const w::ArtRef& ref, int max_side, ArtFd& out)
     if (!fixed_view(gen, v))
         return false;
     uint32_t t = v->track_of(uint64_t(ref.track));
-    std::string rel;
-    if (t == fd::kNone || !v->path_of(t, rel))
+    fd::PathRec rec;
+    if (t == fd::kNone || !v->snap().path(t, rec))
         return true;
     const fd::LibTrack& tr = v->snap().track(t);
-    std::string path = v->tree() + "/" + rel;
+    std::string path = v->tree() + "/" + rec.path;
     auto serve = [&](ArtFd pic, const std::string& key, const std::string& from) {
         std::string why;
         out = fit(pic, key, max_side, why);
@@ -3875,6 +4021,11 @@ bool Shelf::art(uint32_t gen, const w::ArtRef& ref, int max_side, ArtFd& out)
     }
     if (!own && !album)
         return true;
+    w::Opt<w::ArtRef> alt = own ? v->art_of_album(tr.album) : w::Opt<w::ArtRef>{};
+    bool check = alt.on && alt.v.embedded && uint64_t(alt.v.track) != tr.id &&
+                 uint64_t(alt.v.length) == tr.art_len && v->snap().album(tr.album).art_kind == tr.art_kind;
+    if (check && v->shares_album(t, &rec))
+        return art(gen, alt.v, max_side, out);
     uint8_t kind = own ? tr.art_kind : v->snap().album(tr.album).art_kind;
     int f = open_path(path);
     if (f < 0)
@@ -3883,10 +4034,27 @@ bool Shelf::art(uint32_t gen, const w::ArtRef& ref, int max_side, ArtFd& out)
     std::string key;
     if (fstat(f, &sb) == 0)
         key = art_key(path, ref.offset, ref.length, sb);
+    auto learn = [&]() {
+        std::string at;
+        if (!v->path_of(v->snap().album(tr.album).art_track, at))
+            return false;
+        int g = open_path(v->tree() + "/" + at);
+        if (g < 0)
+            return false;
+        bool same = same_picture(f, ref.offset, g, alt.v.offset, alt.v.length);
+        ::close(g);
+        if (same)
+            same_->mark_same(same_pair(v->snap(), t, SameSide{tr.id, rec.mtime, rec.size}));
+        return same;
+    };
     ArtFd pic{f, ref.offset, ref.length};
     if (kind == uint8_t(fd::ArtKind::Ogg)) {
         pic = ArtFd{};
         if (!key.empty() && pics_.open(key, pic) < 0) {
+            if (check && learn()) {
+                ::close(f);
+                return art(gen, alt.v, max_side, out);
+            }
             std::vector<uint8_t> b;
             if (fd::ogg_picture(f, uint64_t(sb.st_size), b) && !b.empty() && b.size() <= kPictureCap)
                 pics_.serve(key, b, pic);
@@ -3894,6 +4062,17 @@ bool Shelf::art(uint32_t gen, const w::ArtRef& ref, int max_side, ArtFd& out)
         ::close(f);
         if (pic.fd < 0)
             return true;
+    } else if (check) {
+        ArtFd kept;
+        if (!key.empty() && pics_.open(box_key(key, max_side), kept) >= 0) {
+            ::close(f);
+            out = kept;
+            return true;
+        }
+        if (learn()) {
+            ::close(f);
+            return art(gen, alt.v, max_side, out);
+        }
     }
     return serve(pic, key, path);
 }
@@ -4074,7 +4253,7 @@ ArtFd Shelf::fit(ArtFd pic, const std::string& key, int max_side, std::string& w
     }
     if (whole && picture_size(pic.fd, pic.offset, pic.length, w, h) && std::min(w, h) <= max_side)
         return pic;
-    std::string k = key.empty() ? std::string() : key + "\n" + std::to_string(max_side) + "\nbox";
+    std::string k = key.empty() ? std::string() : box_key(key, max_side);
     if (!k.empty()) {
         std::unique_lock<std::mutex> l(plain_mu_);
         ++art_waits_;

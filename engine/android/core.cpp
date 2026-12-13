@@ -2294,6 +2294,7 @@ void Core::tick(int64_t now)
     }
     track_play(now);
     shelf_.log_tick(now);
+    shelf_.flush_same();
     for (const std::string& name : shelf_.list_tick()) {
         w::Event e;
         e.tag = w::Event::NotRenamed;

@@ -88,11 +88,38 @@ struct Ent {
     uint32_t at;
 };
 
+struct SameSide {
+    uint64_t id = 0;
+    int64_t mtime = 0, size = 0;
+    bool operator==(const SameSide& o) const { return id == o.id && mtime == o.mtime && size == o.size; }
+};
+
+struct SamePair {
+    SameSide track, album;
+    bool operator==(const SamePair& o) const { return track == o.track && album == o.album; }
+};
+
+class SameArt {
+public:
+    bool has(uint64_t track) const;
+    bool same_as(const SamePair& p) const;
+    void mark_same(const SamePair& p);
+    void load(w::Reader& in);
+    bool take(std::vector<uint8_t>& out);
+
+private:
+    bool held(const SamePair& p) const;
+
+    mutable std::mutex mu_;
+    std::unordered_map<uint64_t, SamePair> same_;
+    bool dirty_ = false;
+};
+
 class View {
 public:
-    View(uint32_t gen, std::shared_ptr<const fd::Snapshot> snap, std::shared_ptr<const fd::Folders> folders,
-         std::shared_ptr<const fd::PlaylistSet> lists, std::vector<uint32_t> newest, std::string tree,
-         std::shared_ptr<const fd::AlbumArtistList> artists);
+    View(uint32_t gen, std::shared_ptr<const fd::Snapshot> snap, std::shared_ptr<const SameArt> same,
+         std::shared_ptr<const fd::Folders> folders, std::shared_ptr<const fd::PlaylistSet> lists,
+         std::vector<uint32_t> newest, std::string tree, std::shared_ptr<const fd::AlbumArtistList> artists);
 
     uint32_t gen() const { return gen_; }
     const fd::Snapshot& snap() const { return *snap_; }
@@ -124,6 +151,7 @@ public:
     bool track_ids(uint64_t id, w::TrackIds& out) const;
     w::Opt<w::ArtRef> art_of_track(uint32_t t) const;
     w::Opt<w::ArtRef> art_of_album(uint32_t a) const;
+    bool shares_album(uint32_t t, const fd::PathRec* rec = nullptr) const;
     bool path_of(uint32_t t, std::string& out) const;
     uint32_t track_at(const std::string& rel, uint32_t begin_ms) const;
     const fd::PlaylistSet* lists() const { return lists_.get(); }
@@ -143,6 +171,7 @@ private:
 
     uint32_t gen_;
     std::shared_ptr<const fd::Snapshot> snap_;
+    std::shared_ptr<const SameArt> same_;
     std::shared_ptr<const fd::Folders> folders_;
     std::shared_ptr<const fd::PlaylistSet> lists_;
     std::shared_ptr<const fd::AlbumArtistList> list_;
@@ -155,6 +184,8 @@ private:
     mutable std::once_flag search_once_, paths_once_;
     mutable std::unordered_map<std::string, uint32_t> by_path_;
     mutable std::shared_ptr<const fd::SearchIndex> search_;
+    mutable std::mutex sides_mu_;
+    mutable std::unordered_map<uint32_t, SameSide> sides_;
 };
 
 struct PinRec {
@@ -322,6 +353,7 @@ public:
     void set_queue(QueueRows q);
     void log_append(fd::PlayEntry e);
     void log_tick(int64_t now_ms);
+    void flush_same();
     std::vector<std::string> list_tick();
     bool list_waiting() const { return !list_waits_.empty() || !list_failed_.empty(); }
     void plays(int64_t log, int64_t after, w::Plays& out) const;
@@ -466,6 +498,7 @@ private:
     mutable std::shared_ptr<const Live> shared_;
     ArtFiles pics_;
     ArtFiles photos_;
+    std::shared_ptr<SameArt> same_ = std::make_shared<SameArt>();
     mutable std::mutex plain_mu_;
     std::condition_variable plain_cv_;
     std::deque<std::pair<std::string, bool>> plain_;
