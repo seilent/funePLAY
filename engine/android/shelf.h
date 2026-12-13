@@ -29,6 +29,7 @@ constexpr int64_t kScanPollMs = 250;
 constexpr size_t kHistoryRows = 100;
 constexpr size_t kHistoryCap = 2000;
 constexpr size_t kOffsetsCap = 4096;
+constexpr int kLyricOwn = -1;
 constexpr uint32_t kListShift = 32;
 std::string lrc_text(const std::vector<fd::LrcLine>& lines);
 
@@ -349,6 +350,8 @@ public:
     void set_offset(int64_t track, int32_t ms);
     int lyric_put(int64_t track, const std::string& text);
     int lyric_del(int64_t track);
+    int lyric_pick(int64_t track, const std::string& text);
+    bool lyric_picked(int64_t track) const;
     void played(uint64_t id);
     void set_queue(QueueRows q);
     void log_append(fd::PlayEntry e);
@@ -461,7 +464,7 @@ private:
     void save_offsets();
     void refresh_names(bool mount = false, bool fresh = false);
     std::string root_name(const std::string& uri) const;
-    std::string lyrics(const View& v, uint64_t id) const;
+    std::string lyrics(const View& v, uint64_t id, bool* own = nullptr, bool* hand = nullptr) const;
     int open_path(const std::string& path) const;
     std::string read_capped(const std::string& path) const;
     std::string store_key(const View& v, uint32_t t, const std::string& rel) const;
@@ -485,6 +488,7 @@ private:
     bool started_ = false;
     bool lib_held_ = false;
     std::atomic<uint32_t> card_seq_{0}, settle_{0};
+    std::mutex lyric_mu_;
     mutable std::mutex mu_;
     std::map<uint32_t, std::shared_ptr<View>> views_;
     std::shared_ptr<View> current_;

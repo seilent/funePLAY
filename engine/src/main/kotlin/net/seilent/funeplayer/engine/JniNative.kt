@@ -150,6 +150,10 @@ class JniNative(context: Context, leaseMs: Long, gates: OfferGates) : Native, Ou
 
     fun lyricDel(track: Long): Boolean = JniCore.lyricDel(handle, track) == LRC_OK
 
+    fun lyricPick(track: Long, text: String): Int = JniCore.lyricPick(handle, track, text.toByteArray(Charsets.UTF_8))
+
+    fun lyricPicked(track: Long): Boolean = JniCore.lyricPicked(handle, track)
+
     override fun photoArtists(generation: Long, track: Long): PhotoArtists {
         val bytes = JniCore.photoArtists(handle, generation, track, null) ?: throw Expired(generation)
         return CoreCodec.photoArtistsOf(bytes)
@@ -519,6 +523,12 @@ object JniCore {
 
     @JvmStatic
     external fun lyricDel(handle: Long, track: Long): Int
+
+    @JvmStatic
+    external fun lyricPick(handle: Long, track: Long, text: ByteArray): Int
+
+    @JvmStatic
+    external fun lyricPicked(handle: Long, track: Long): Boolean
 
     @JvmStatic
     external fun photoArtists(handle: Long, generation: Long, track: Long, text: ByteArray?): ByteArray?

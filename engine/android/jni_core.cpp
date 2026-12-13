@@ -940,6 +940,17 @@ jint core_lyric_del(JNIEnv*, jclass, jlong handle, jlong track)
     return jint(bound(handle)->core->shelf().lyric_del(track));
 }
 
+jint core_lyric_pick(JNIEnv* env, jclass, jlong handle, jlong track, jbyteArray text)
+{
+    std::vector<uint8_t> b = bytes_in(env, text);
+    return jint(bound(handle)->core->shelf().lyric_pick(track, std::string(b.begin(), b.end())));
+}
+
+jboolean core_lyric_picked(JNIEnv*, jclass, jlong handle, jlong track)
+{
+    return bound(handle)->core->shelf().lyric_picked(track) ? JNI_TRUE : JNI_FALSE;
+}
+
 void core_added(JNIEnv*, jclass, jlong handle)
 {
     bound(handle)->core->added_output();
@@ -1034,6 +1045,8 @@ const JNINativeMethod kMethods[] = {
     {"plays", "(JJJ)[B", reinterpret_cast<void*>(core_plays)},
     {"lyricPut", "(JJ[B)I", reinterpret_cast<void*>(core_lyric_put)},
     {"lyricDel", "(JJ)I", reinterpret_cast<void*>(core_lyric_del)},
+    {"lyricPick", "(JJ[B)I", reinterpret_cast<void*>(core_lyric_pick)},
+    {"lyricPicked", "(JJ)Z", reinterpret_cast<void*>(core_lyric_picked)},
     {"photoArtists", "(JJJ[B)[B", reinterpret_cast<void*>(core_photo_artists)},
     {"photoKept", "(JLjava/lang/String;JII)[J", reinterpret_cast<void*>(core_photo_kept)},
     {"photoFile", "(JLjava/lang/String;JII)[J", reinterpret_cast<void*>(core_photo_file)},

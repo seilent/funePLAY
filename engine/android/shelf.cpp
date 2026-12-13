@@ -44,6 +44,7 @@ constexpr char kSameFile[] = "art-same.bin";
 constexpr size_t kSameMax = 16384;
 constexpr size_t kSameWindow = 64;
 constexpr char kLibDir[] = "lib";
+constexpr char kHandDir[] = "hand";
 constexpr char kListName[] = "playlist ";
 constexpr int64_t kNsPerMs = 1000000;
 constexpr size_t kStoreCap = 64u << 20;
@@ -3715,6 +3716,7 @@ std::string Shelf::store_key(const View& v, uint32_t t, const std::string& rel) 
 
 int Shelf::lyric_put(int64_t track, const std::string& text)
 {
+    std::lock_guard<std::mutex> l(lyric_mu_);
     std::shared_ptr<const View> v = current();
     uint32_t t = v->track_of(uint64_t(track));
     std::string rel;
@@ -3723,13 +3725,54 @@ int Shelf::lyric_put(int64_t track, const std::string& text)
     std::string key = store_key(*v, t, rel);
     bool same = read_capped(fd::lrc_store_path(c_.dir, key)) == text;
     fd::LrcCode code = fd::lrc_store_put(c_.dir, key, text, fd::kLrcStoreCap, int64_t(time(nullptr)));
+    if (code != fd::LrcCode::Ok || same)
+        return int(code);
+    bool hand = false;
+    lyrics(*v, uint64_t(track), nullptr, &hand);
+    if (!hand)
+        set_offset(track, 0);
+    return int(code);
+}
+
+int Shelf::lyric_pick(int64_t track, const std::string& text)
+{
+    std::lock_guard<std::mutex> l(lyric_mu_);
+    std::shared_ptr<const View> v = current();
+    uint32_t t = v->track_of(uint64_t(track));
+    std::string rel;
+    if (t == fd::kNone || !v->path_of(t, rel))
+        return int(fd::LrcCode::BadValue);
+    if (fd::lrc_parse(reinterpret_cast<const uint8_t*>(text.data()), text.size()).empty())
+        return int(fd::LrcCode::BadValue);
+    bool own = false;
+    lyrics(*v, uint64_t(track), &own);
+    if (own)
+        return kLyricOwn;
+    std::string base = c_.dir + "/" + kHandDir;
+    std::string key = store_key(*v, t, rel);
+    bool same = read_capped(fd::lrc_store_path(base, key)) == text;
+    int64_t now = int64_t(time(nullptr));
+    fd::LrcCode code = fd::lrc_store_put(base, key, text, fd::kLrcStoreCap, now);
+    if (code == fd::LrcCode::Syllable) {
+        code = fd::lrc_store_del(base, key);
+        if (code == fd::LrcCode::Ok)
+            code = fd::lrc_store_put(base, key, text, fd::kLrcStoreCap, now);
+    }
     if (code == fd::LrcCode::Ok && !same)
         set_offset(track, 0);
     return int(code);
 }
 
+bool Shelf::lyric_picked(int64_t track) const
+{
+    bool hand = false;
+    lyrics(*current(), uint64_t(track), nullptr, &hand);
+    return hand;
+}
+
 int Shelf::lyric_del(int64_t track)
 {
+    std::lock_guard<std::mutex> l(lyric_mu_);
     std::shared_ptr<const View> v = current();
     uint32_t t = v->track_of(uint64_t(track));
     std::string rel;
@@ -3760,8 +3803,12 @@ std::string Shelf::read_capped(const std::string& path) const
     return out;
 }
 
-std::string Shelf::lyrics(const View& v, uint64_t id) const
+std::string Shelf::lyrics(const View& v, uint64_t id, bool* own, bool* hand) const
 {
+    if (own)
+        *own = false;
+    if (hand)
+        *hand = false;
     uint32_t t = v.track_of(id);
     std::string rel;
     if (t == fd::kNone || !v.path_of(t, rel))
@@ -3779,22 +3826,40 @@ std::string Shelf::lyrics(const View& v, uint64_t id) const
         return false;
     };
     const fd::LibTrack& tr = v.snap().track(t);
+    std::string key = store_key(v, t, rel);
     std::string beside = read_capped(v.tree() + "/" + fd::lrc_path(rel));
-    std::string stored = read_capped(fd::lrc_store_path(c_.dir, store_key(v, t, rel)));
+    std::string stored = read_capped(fd::lrc_store_path(c_.dir, key));
+    auto copy = [&]() {
+        if (!found.empty()) {
+            if (own)
+                *own = true;
+        } else if (take(read_capped(fd::lrc_store_path(c_.dir + "/" + kHandDir, key)))) {
+            if (hand)
+                *hand = true;
+            return found;
+        }
+        take(std::move(stored));
+        return found;
+    };
     if (fd::track_sub(tr)) {
         std::vector<std::string> plain;
         std::vector<fd::LrcLine> lines = fd::lrc_parse(reinterpret_cast<const uint8_t*>(beside.data()), beside.size(), &plain);
         if (std::any_of(lines.begin(), lines.end(), [&tr](const fd::LrcLine& l) {
                 return l.ms >= tr.begin_ms && (tr.end_ms == 0 || l.ms < tr.end_ms);
-            }))
+            })) {
+            if (own)
+                *own = true;
             return lrc_text(fd::lyrics_span(lines, tr.begin_ms, tr.end_ms));
+        }
         if (!plain.empty())
             found = utf8_text(std::move(beside));
-        take(std::move(stored));
+        return copy();
+    }
+    if (take(std::move(beside))) {
+        if (own)
+            *own = true;
         return found;
     }
-    if (take(std::move(beside)))
-        return found;
     int f = open_path(v.tree() + "/" + rel);
     std::vector<std::string> values;
     struct stat sb;
@@ -3803,10 +3868,12 @@ std::string Shelf::lyrics(const View& v, uint64_t id) const
     if (f >= 0)
         ::close(f);
     for (std::string& value : values)
-        if (take(std::move(value)))
+        if (take(std::move(value))) {
+            if (own)
+                *own = true;
             return found;
-    take(std::move(stored));
-    return found;
+        }
+    return copy();
 }
 
 std::shared_ptr<const Shelf::Live> Shelf::shared() const
