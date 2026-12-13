@@ -304,7 +304,7 @@ std::vector<std::string> mbids_of(const std::string& joined, size_t artists)
                 ids.push_back(joined.substr(a, b - a));
             a = b + 1;
         }
-    if (ids.size() != artists)
+    if (ids.size() != artists || !std::all_of(ids.begin(), ids.end(), fd::uuid_ok))
         ids.clear();
     return ids;
 }
