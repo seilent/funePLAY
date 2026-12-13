@@ -53,6 +53,7 @@ const val POWER = "power"
 const val MADE_OFF = "off"
 const val MADE_MAIN = "main"
 const val MADE_HUGE = "huge"
+const val MADE_DOWN = "down"
 const val PASTE_LINK = "paste link"
 const val NO_OUTPUT = "no audio output"
 
@@ -135,7 +136,7 @@ private val TUBES = listOf(Tube.Off to OFF, Tube.Low to "low", Tube.Mid to "mid"
 private val GAINS = listOf(ReplayGain.Off to OFF, ReplayGain.Track to "track", ReplayGain.Album to "album")
 private val OUTPUTS = listOf(Output.System to "android", Output.BitPerfect to "bit perfect", Output.Usb to "usb direct")
 private val PRIORITIES = listOf(Priority.Newest to "newest", Priority.Usb to "usb dac", Priority.Bluetooth to "bluetooth")
-private val MADE_UP = listOf(MADE_OFF, MADE_MAIN, MADE_HUGE)
+private val MADE_UP = listOf(MADE_OFF, MADE_MAIN, MADE_HUGE, MADE_DOWN)
 private val DOP_WORDS = listOf("dop", "pcm")
 private val FETCH_WORDS = listOf(OFF, ON)
 private val SOURCE_SHOWS = listOf(OFF, ON, NO_KEY)

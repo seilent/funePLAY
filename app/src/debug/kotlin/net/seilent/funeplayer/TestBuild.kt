@@ -17,6 +17,7 @@ import net.seilent.funekit.fake.SetFile
 import net.seilent.funekit.fake.read
 import net.seilent.funekit.fake.write
 import net.seilent.funeplayer.launcher.ui.LauncherSeam
+import net.seilent.funeplayer.ui.settings.MADE_DOWN
 import net.seilent.funeplayer.ui.settings.MADE_HUGE
 import net.seilent.funeplayer.ui.settings.MADE_MAIN
 import net.seilent.funeplayer.ui.settings.MADE_OFF
@@ -37,6 +38,7 @@ internal fun launcherSeam(activity: MainActivity): LauncherSeam = LauncherSeam(L
 
 fun madeUp(context: Context): String? = when {
     !CoreFile.fake(context.filesDir) -> MADE_OFF
+    CoreFile.down(context.filesDir) -> MADE_DOWN
     SetFile.read(context.filesDir) == FakeSet.Huge -> MADE_HUGE
     else -> MADE_MAIN
 }
@@ -47,6 +49,10 @@ fun useMadeUp(context: Context, choice: String) {
         MADE_MAIN, MADE_HUGE -> {
             SetFile.write(context.filesDir, if (choice == MADE_HUGE) FakeSet.Huge else FakeSet.Main)
             CoreFile.write(context.filesDir, CoreFile.FAKE)
+        }
+        MADE_DOWN -> {
+            SetFile.write(context.filesDir, FakeSet.Empty)
+            CoreFile.write(context.filesDir, CoreFile.DOWN)
         }
         else -> return
     }

@@ -85,6 +85,7 @@ class FakeNative(private val fake: Fake, private val scope: CoroutineScope, priv
         tick(fake.library.generation)
         tick(fake.library.roots)
         tick(fake.library.scan)
+        tick(fake.library.state)
         tick(fake.quickplay.revision)
         tick(fake.favorites.revision)
         tick(fake.playlists.revision)
@@ -158,6 +159,7 @@ class FakeNative(private val fake: Fake, private val scope: CoroutineScope, priv
         Item.PlayState(fake.modes.prefs.value),
         Item.Books(fake.player.caps.speeds.isNotEmpty()),
         artistsState.value,
+        Item.DownState(fake.library.state.value.down),
     )
 
     override fun query(generation: Long, query: Query): Answer = runBlocking {
