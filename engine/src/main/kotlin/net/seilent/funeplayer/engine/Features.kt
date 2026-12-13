@@ -519,8 +519,10 @@ class Features(
 
     private fun announce(track: Long) {
         if (announced == track) return
+        val s = state
         val r = current(track) ?: return
         announced = track
+        if (r.book || (s.track == track && s.book)) return
         val dur = r.durationMs ?: return
         val artist = r.sub.trim()
         val title = r.title.trim()
