@@ -88,6 +88,14 @@ class JniNative(context: Context, leaseMs: Long, gates: OfferGates) : Native, Ou
             addDataScheme(FILE)
         }
         context.registerReceiver(Media(tree), media)
+        val volume = IntentFilter().apply {
+            addAction(VOLUME_CHANGED)
+            addAction(STREAM_DEVICES_CHANGED)
+            addAction(STREAM_MUTE_CHANGED)
+        }
+        val level = Level()
+        context.registerReceiver(level, volume, null, null, Context.RECEIVER_NOT_EXPORTED)
+        level.push()
     }
 
     override fun listen(sink: (NativeEvent) -> Unit) {
@@ -221,6 +229,15 @@ class JniNative(context: Context, leaseMs: Long, gates: OfferGates) : Native, Ou
                 Intent.ACTION_MEDIA_MOUNTED -> JniCore.mounted(handle, tree.mount(volume))
             }
         }
+    }
+
+    private inner class Level : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.getIntExtra(STREAM_TYPE, -1) == AudioManager.STREAM_MUSIC) push()
+        }
+
+        @Synchronized
+        fun push() = JniCore.level(handle, audio.getStreamVolume(AudioManager.STREAM_MUSIC))
     }
 
     private class Host(
@@ -366,6 +383,10 @@ class JniNative(context: Context, leaseMs: Long, gates: OfferGates) : Native, Ou
         private const val TREE = "saf:"
         private const val EVENTS = "fp-events"
         private const val FILE = "file"
+        private const val VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
+        private const val STREAM_DEVICES_CHANGED = "android.media.STREAM_DEVICES_CHANGED_ACTION"
+        private const val STREAM_MUTE_CHANGED = "android.media.STREAM_MUTE_CHANGED_ACTION"
+        private const val STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
         private const val LOG = "fp-player"
         private const val WAKE = "fp-wake"
         private const val RELEASE_WAIT_MS = 2_500L
@@ -444,6 +465,9 @@ object JniCore {
 
     @JvmStatic
     external fun duck(handle: Long, on: Boolean)
+
+    @JvmStatic
+    external fun level(handle: Long, index: Int)
 
     @JvmStatic
     external fun state(handle: Long): ByteArray

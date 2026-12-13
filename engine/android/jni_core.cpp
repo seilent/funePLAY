@@ -835,6 +835,11 @@ void core_duck(JNIEnv*, jclass, jlong handle, jboolean on)
     bound(handle)->core->duck(on == JNI_TRUE);
 }
 
+void core_level(JNIEnv*, jclass, jlong handle, jint index)
+{
+    bound(handle)->core->level(index);
+}
+
 jbyteArray core_state(JNIEnv* env, jclass, jlong handle)
 {
     return bytes_of(env, fp::w::encode(bound(handle)->core->state()));
@@ -1011,6 +1016,7 @@ const JNINativeMethod kMethods[] = {
     {"take", "(J)[B", reinterpret_cast<void*>(core_take)},
     {"post", "(JJ[B)V", reinterpret_cast<void*>(core_post)},
     {"duck", "(JZ)V", reinterpret_cast<void*>(core_duck)},
+    {"level", "(JI)V", reinterpret_cast<void*>(core_level)},
     {"state", "(J)[B", reinterpret_cast<void*>(core_state)},
     {"items", "(J)[B", reinterpret_cast<void*>(core_items)},
     {"query", "(JJ[B)[B", reinterpret_cast<void*>(core_query)},

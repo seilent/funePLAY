@@ -276,6 +276,7 @@ public:
     void refuse(int64_t id, const char* why);
     bool take(w::Out& out) { return out_.take(out); }
     void duck(bool on);
+    void level(int index);
     void added_output()
     {
         gate_.end_check();
@@ -582,6 +583,7 @@ private:
     uint32_t xruns_ = 0;
     uint32_t starts_ = 0;
     std::atomic<int> duck_want_{-1};
+    std::atomic<int> level_{-1};
     uint32_t shown_rev_ = 0;
     bool rev_shown_ = false;
     Dac current_, held_dac_, probed_;

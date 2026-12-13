@@ -1371,6 +1371,14 @@ void Core::duck(bool on)
     wake();
 }
 
+void Core::level(int index)
+{
+    if (level_.exchange(index) == index)
+        return;
+    fd::log_info("funeplayer: level %d\n", index);
+    wake();
+}
+
 w::State Core::state() const
 {
     std::lock_guard<std::mutex> l(st_mu_);
@@ -2364,17 +2372,20 @@ void Core::track_play(int64_t now)
 {
     std::vector<fd::PlayEdge> edges = std::exchange(edges_, {});
     std::shared_ptr<const View> v = shelf_.current();
+    uint64_t id = current_id();
+    uint32_t at = v->track_of(id);
     fd::PlaySample s;
     s.boot_ms = now;
     s.key = q_.empty() ? 0 : q_.key(q_.current_row());
-    s.track = current_id();
+    s.track = at != fd::kNone && fd::books_on() && v->snap().track(at).kind ? 0 : id;
     s.pos_ms = position_ms();
     s.dur_ms = duration_ms();
     s.playing = session_.status() == fa::Session::Status::Playing;
     s.held = s.playing && !session_.pos_valid();
-    if (s.playing && s.track != recorded_ && v->track_of(s.track) != fd::kNone) {
-        recorded_ = s.track;
-        shelf_.played(s.track);
+    s.audible = volume_.owned() ? volume_.volume() > 0 : shown() == w::Output::BitPerfect || level_ != 0;
+    if (s.playing && id != recorded_ && at != fd::kNone) {
+        recorded_ = id;
+        shelf_.played(id);
     }
     for (const fd::PlayEdge& e : edges)
         tracker_.edge(e);
