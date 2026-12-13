@@ -30,7 +30,12 @@ sealed interface Query {
     data class Deleting(val kind: Kind, val id: Long) : Query
     data class Artist(val id: Long) : Query
     data class ChapterOffer(val track: Long) : Query
+    data class LyricSearch(val track: Long, val title: String, val artist: String) : Query
 }
+
+data class HandHit(val key: String, val title: String, val artist: String, val durationMs: Long?, val text: String)
+
+enum class HandRound { Done, Offline, Gone }
 
 data class PhotoRef(
     val id: String,
@@ -79,7 +84,7 @@ sealed interface Answer {
     data class Flag(val value: Boolean) : Answer
     data class Art(val ref: ArtRef?) : Answer
     data class Number(val value: Int) : Answer
-    data class Text(val text: String?) : Answer
+    data class Text(val text: String?, val own: Boolean = false) : Answer
     data class Photo(val ref: PhotoRef?) : Answer
     data class Credits(val offset: Int, val total: Int, val rows: List<PhotoCredit>) : Answer
     data class Offer(val offer: DeleteOffer?) : Answer
@@ -88,4 +93,5 @@ sealed interface Answer {
     data class Browse(val sections: List<String>, val tiles: List<TileRef>, val ended: Boolean, val lines: Map<String, String> = emptyMap()) : Answer
     data class PickFor(val names: List<String>, val mbids: List<String>) : Answer
     data class Artist(val row: Row?) : Answer
+    data class LyricHits(val hits: List<HandHit>, val round: HandRound) : Answer
 }

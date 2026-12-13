@@ -45,6 +45,8 @@ import net.seilent.funeplayer.wire.Call
 import net.seilent.funeplayer.wire.DelAnswer
 import net.seilent.funeplayer.wire.DeleteOffer
 import net.seilent.funeplayer.wire.Fault
+import net.seilent.funeplayer.wire.HandHit
+import net.seilent.funeplayer.wire.HandPick
 import net.seilent.funeplayer.wire.Item
 import net.seilent.funeplayer.wire.PickOffer
 import net.seilent.funeplayer.wire.PickWindow
@@ -858,6 +860,15 @@ object CoreCodec {
                 int(88)
                 flag(c.byAlbum)
             }
+            is Call.LyricPick -> {
+                int(89)
+                long(c.track)
+                text(c.hit.key)
+                text(c.hit.title)
+                text(c.hit.artist)
+                nullable(c.hit.durationMs) { long(it) }
+                text(c.hit.text)
+            }
         }
     }
 
@@ -992,6 +1003,7 @@ object CoreCodec {
         86 -> Call.Speed(int())
         87 -> Call.Spot(long())
         88 -> Call.SetArtists(flag())
+        89 -> Call.LyricPick(long(), HandHit(text(), text(), text(), nullable { long() }, text()))
         else -> throw IllegalArgumentException("call $tag")
     }
 
@@ -1061,6 +1073,11 @@ object CoreCodec {
                 long(r.ms)
                 int(r.speed)
             }
+            is Reply.LyricPicked -> {
+                int(15)
+                int(r.answer.ordinal)
+                nullableText(r.line)
+            }
         }
     }
 
@@ -1079,6 +1096,7 @@ object CoreCodec {
         12 -> Reply.Offers(long(), List(int()) { PickOffer(text(), text(), text(), int(), int(), nullable { window() }, nullable { int() }) }, nullableText())
         13 -> Reply.Requested(long(), long())
         14 -> Reply.Spot(long(), long(), int())
+        15 -> Reply.LyricPicked(HandPick.entries[int()], nullableText())
         else -> throw IllegalArgumentException("reply $tag")
     }
 
@@ -1129,6 +1147,7 @@ object CoreCodec {
                     text(id)
                     flag(on)
                 }
+                flag(i.search)
             }
             is Item.DacState -> {
                 int(10)
@@ -1216,7 +1235,7 @@ object CoreCodec {
         5 -> Item.PlaylistsRevision(long())
         6 -> Item.SoundState(sound())
         8 -> Item.ScrobbleState(ScrobbleView(flag(), text(), flag(), text(), int(), text(), text(), flag(), flag()))
-        9 -> Item.LyricsState(flag(), long(), List(int()) { text() to flag() })
+        9 -> Item.LyricsState(flag(), long(), List(int()) { text() to flag() }, flag())
         10 -> Item.DacState(flag(), nullable { flag() }, nullableText())
         11 -> Item.OutputsState(outputs())
         12 -> eqView().let { Item.EqState(it, eqView(it.presets)) }
@@ -1273,7 +1292,7 @@ object CoreCodec {
                 int(q.kind.ordinal)
                 long(q.id)
             }
-            is Query.Photo, is Query.Credits, Query.ArtLists, Query.ArtUsage, is Query.Browse, is Query.PickFor -> throw IllegalArgumentException("query $q")
+            is Query.Photo, is Query.Credits, Query.ArtLists, Query.ArtUsage, is Query.Browse, is Query.PickFor, is Query.LyricSearch -> throw IllegalArgumentException("query $q")
         }
     }
 
@@ -1344,6 +1363,7 @@ object CoreCodec {
             is Answer.Text -> {
                 int(8)
                 nullableText(a.text)
+                flag(a.own)
             }
             is Answer.Offer -> {
                 int(11)
@@ -1359,7 +1379,7 @@ object CoreCodec {
                 int(16)
                 nullable(a.row) { row(it) }
             }
-            is Answer.Photo, is Answer.Credits, is Answer.ArtLists, is Answer.ArtUsage, is Answer.Browse, is Answer.PickFor -> throw IllegalArgumentException("answer $a")
+            is Answer.Photo, is Answer.Credits, is Answer.ArtLists, is Answer.ArtUsage, is Answer.Browse, is Answer.PickFor, is Answer.LyricHits -> throw IllegalArgumentException("answer $a")
         }
     }
 
@@ -1372,7 +1392,7 @@ object CoreCodec {
         5 -> Answer.Flag(flag())
         6 -> Answer.Art(nullable { artRef() })
         7 -> Answer.Number(int())
-        8 -> Answer.Text(nullableText())
+        8 -> Answer.Text(nullableText(), flag())
         11 -> Answer.Offer(nullable { DeleteOffer(int(), nullable { long() }, int(), int(), nullableText()) })
         16 -> Answer.Artist(nullable { row() })
         else -> throw IllegalArgumentException("answer $tag")

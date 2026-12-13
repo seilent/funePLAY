@@ -476,6 +476,7 @@ struct Answer {
     Opt<ArtRef> art;
     int32_t number = 0;
     Opt<std::string> text;
+    bool own = false;
     Opt<DeleteOffer> offer;
     Opt<Row> row;
 };

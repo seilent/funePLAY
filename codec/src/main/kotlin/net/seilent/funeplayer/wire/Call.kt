@@ -103,6 +103,7 @@ sealed interface Call {
     data class Speed(val pct: Int) : Call
     data class Spot(val album: Long) : Call
     data class SetArtists(val byAlbum: Boolean) : Call
+    data class LyricPick(val track: Long, val hit: HandHit) : Call
 }
 
 sealed interface Reply {
@@ -120,7 +121,10 @@ sealed interface Reply {
     data class Offers(val id: Long, val offers: List<PickOffer>, val refused: String? = null) : Reply
     data class Requested(val id: Long, val track: Long) : Reply
     data class Spot(val track: Long, val ms: Long, val speed: Int) : Reply
+    data class LyricPicked(val answer: HandPick, val line: String?) : Reply
 }
+
+enum class HandPick { Done, Empty, Offline, Toast }
 
 enum class Fault { Argument, State, Busy, Refused, NoCard, NoSpace, Internal }
 

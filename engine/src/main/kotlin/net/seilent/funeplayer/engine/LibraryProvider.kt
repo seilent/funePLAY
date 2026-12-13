@@ -19,6 +19,7 @@ import net.seilent.funeplayer.wire.Wire
 import net.seilent.funeplayer.wire.readQuery
 import net.seilent.funeplayer.wire.writeAnswer
 import net.seilent.funeplayer.wire.writeCredit
+import net.seilent.funeplayer.wire.writeHandHit
 import net.seilent.funeplayer.wire.writeRow
 import java.io.File
 import java.io.FileNotFoundException
@@ -62,6 +63,7 @@ class LibraryProvider : ContentProvider() {
                 trimmed(p.rows.size, { writeRow(p.rows[it]) }) { n -> Answer.Paged(p.copy(rows = p.rows.take(n))) }
             }
             is Answer.Credits -> trimmed(answer.rows.size, { writeCredit(answer.rows[it]) }) { n -> answer.copy(rows = answer.rows.take(n)) }
+            is Answer.LyricHits -> trimmed(answer.hits.size, { writeHandHit(answer.hits[it]) }) { n -> answer.copy(hits = answer.hits.take(n)) }
             else -> whole
         }
     }

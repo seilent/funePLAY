@@ -4015,7 +4015,7 @@ bool Shelf::answer(uint32_t gen, const w::Query& q, w::Answer& out)
     }
     case w::Query::LyricText: {
         out.tag = w::Answer::Text;
-        std::string text = lyrics(*v, uint64_t(q.id));
+        std::string text = lyrics(*v, uint64_t(q.id), &out.own);
         if (!text.empty())
             out.text = std::move(text);
         return true;

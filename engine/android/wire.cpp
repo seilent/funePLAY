@@ -568,6 +568,7 @@ void put(Writer& o, const Answer& a)
         break;
     case Answer::Text:
         o.nstr(a.text);
+        o.flag(a.own);
         break;
     case Answer::Offer:
         put_opt(o, a.offer, put_offer);

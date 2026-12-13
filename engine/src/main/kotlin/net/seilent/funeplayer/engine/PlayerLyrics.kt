@@ -214,6 +214,8 @@ class PlayerLyrics(
         const val SETTLE_MS = 1500L
         const val COPIES = 16
         const val REASKS = 2
+        const val UNSAVED = "lyrics not saved"
+        const val OWN_STAYS = "own lyrics stay"
 
         fun ask(
             a: Ask,

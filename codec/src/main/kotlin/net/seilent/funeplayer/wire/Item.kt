@@ -19,7 +19,7 @@ sealed interface Item {
     data class SoundState(val sound: Sound) : Item
     data class EqState(val view: EqView, val correction: EqView) : Item
     data class ScrobbleState(val view: ScrobbleView) : Item
-    data class LyricsState(val fetch: Boolean, val revision: Long, val sources: List<Pair<String, Boolean>> = emptyList()) : Item
+    data class LyricsState(val fetch: Boolean, val revision: Long, val sources: List<Pair<String, Boolean>> = emptyList(), val search: Boolean = false) : Item
     data class DacState(val held: Boolean, val dop: Boolean?, val why: String? = null) : Item
     data class OutputsState(val outputs: Outputs) : Item
     data class PhotoState(val on: Boolean, val revision: Long) : Item

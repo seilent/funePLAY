@@ -858,6 +858,11 @@ fun Parcel.writeCall(c: Call) {
             writeInt(88)
             writeFlag(c.byAlbum)
         }
+        is Call.LyricPick -> {
+            writeInt(89)
+            writeLong(c.track)
+            writeHandHit(c.hit)
+        }
     }
 }
 
@@ -969,6 +974,7 @@ fun Parcel.readCall(): Call = when (val tag = readInt()) {
     86 -> Call.Speed(readInt())
     87 -> Call.Spot(readLong())
     88 -> Call.SetArtists(readFlag())
+    89 -> Call.LyricPick(readLong(), readHandHit())
     else -> throw IllegalArgumentException("call $tag")
 }
 
@@ -1039,6 +1045,11 @@ fun Parcel.writeReply(r: Reply) {
             writeLong(r.ms)
             writeInt(r.speed)
         }
+        is Reply.LyricPicked -> {
+            writeInt(15)
+            writeInt(r.answer.ordinal)
+            writeString(r.line)
+        }
     }
 }
 
@@ -1057,6 +1068,7 @@ fun Parcel.readReply(): Reply = when (val tag = readInt()) {
     12 -> Reply.Offers(readLong(), List(readInt()) { readPickOffer() }, readString())
     13 -> Reply.Requested(readLong(), readLong())
     14 -> Reply.Spot(readLong(), readLong(), readInt())
+    15 -> Reply.LyricPicked(HandPick.entries[readInt()], readString())
     else -> throw IllegalArgumentException("reply $tag")
 }
 
@@ -1105,6 +1117,7 @@ fun Parcel.writeItem(i: Item) {
                 writeString(id)
                 writeFlag(on)
             }
+            writeFlag(i.search)
         }
         is Item.DacState -> {
             writeInt(10)
@@ -1207,7 +1220,7 @@ fun Parcel.readItem(): Item = when (val tag = readInt()) {
     5 -> Item.PlaylistsRevision(readLong())
     6 -> Item.SoundState(readSound())
     8 -> Item.ScrobbleState(readScrobble())
-    9 -> Item.LyricsState(readFlag(), readLong(), List(readInt()) { text() to readFlag() })
+    9 -> Item.LyricsState(readFlag(), readLong(), List(readInt()) { text() to readFlag() }, readFlag())
     10 -> Item.DacState(readFlag(), readNullable { readFlag() }, readString())
     11 -> Item.OutputsState(readOutputs())
     12 -> readEqView().let { Item.EqState(it, readEqView(it.presets)) }
@@ -1311,6 +1324,12 @@ fun Parcel.writeQuery(q: Query) {
             writeInt(21)
             writeLong(q.track)
         }
+        is Query.LyricSearch -> {
+            writeInt(22)
+            writeLong(q.track)
+            writeString(q.title)
+            writeString(q.artist)
+        }
     }
 }
 
@@ -1336,6 +1355,7 @@ fun Parcel.readQuery(): Query = when (val tag = readInt()) {
     19 -> Query.Deleting(readKind(), readLong())
     20 -> Query.Artist(readLong())
     21 -> Query.ChapterOffer(readLong())
+    22 -> Query.LyricSearch(readLong(), text(), text())
     else -> throw IllegalArgumentException("query $tag")
 }
 
@@ -1376,6 +1396,7 @@ fun Parcel.writeAnswer(a: Answer) {
         is Answer.Text -> {
             writeInt(8)
             writeString(a.text)
+            writeFlag(a.own)
         }
         is Answer.Photo -> {
             writeInt(9)
@@ -1434,6 +1455,12 @@ fun Parcel.writeAnswer(a: Answer) {
         is Answer.Artist -> {
             writeInt(16)
             writeNullable(a.row) { writeRow(it) }
+        }
+        is Answer.LyricHits -> {
+            writeInt(17)
+            writeInt(a.hits.size)
+            for (h in a.hits) writeHandHit(h)
+            writeInt(a.round.ordinal)
         }
     }
 }
@@ -1508,6 +1535,16 @@ fun Parcel.writeCredit(c: PhotoCredit) {
 
 fun Parcel.readCredit(): PhotoCredit = PhotoCredit(text(), text(), text(), text(), text())
 
+fun Parcel.writeHandHit(h: HandHit) {
+    writeString(h.key)
+    writeString(h.title)
+    writeString(h.artist)
+    writeNullable(h.durationMs) { writeLong(it) }
+    writeString(h.text)
+}
+
+fun Parcel.readHandHit(): HandHit = HandHit(text(), text(), text(), readNullable { readLong() }, text())
+
 fun Parcel.readAnswer(): Answer = when (val tag = readInt()) {
     0 -> Answer.Paged(readNullable { readPage() })
     1 -> Answer.Bytes(checkNotNull(createByteArray()))
@@ -1517,7 +1554,7 @@ fun Parcel.readAnswer(): Answer = when (val tag = readInt()) {
     5 -> Answer.Flag(readFlag())
     6 -> Answer.Art(readNullable { readArtRef() })
     7 -> Answer.Number(readInt())
-    8 -> Answer.Text(readString())
+    8 -> Answer.Text(readString(), readFlag())
     9 -> Answer.Photo(readNullable { readPhotoRef() })
     10 -> Answer.Credits(readInt(), readInt(), List(readInt()) { readCredit() })
     11 -> Answer.Offer(readNullable { DeleteOffer(readInt(), readNullable { readLong() }, readInt(), readInt(), readString()) })
@@ -1526,5 +1563,6 @@ fun Parcel.readAnswer(): Answer = when (val tag = readInt()) {
     14 -> Answer.Browse(readTexts(), List(readInt()) { readTileRef() }, readFlag(), List(readInt()) { text() to text() }.toMap())
     15 -> Answer.PickFor(readTexts(), readTexts())
     16 -> Answer.Artist(readNullable { readRow() })
+    17 -> Answer.LyricHits(List(readInt()) { readHandHit() }, HandRound.entries[readInt()])
     else -> throw IllegalArgumentException("answer $tag")
 }

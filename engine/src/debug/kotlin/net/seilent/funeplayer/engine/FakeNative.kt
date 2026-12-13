@@ -7,14 +7,19 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import net.seilent.funekit.api.ArtRef
 import net.seilent.funekit.api.Busy
+import net.seilent.funekit.api.Disconnected
 import net.seilent.funekit.api.EngineEvent
 import net.seilent.funekit.api.EqResult
 import net.seilent.funekit.api.Expired
 import net.seilent.funekit.api.Kind
+import net.seilent.funekit.api.LyricHit
+import net.seilent.funekit.api.LyricPicked
+import net.seilent.funekit.api.LyricRound
 import net.seilent.funekit.api.NoCard
 import net.seilent.funekit.api.NoSpace
 import net.seilent.funekit.api.PlayerState
@@ -30,6 +35,9 @@ import net.seilent.funeplayer.wire.Call
 import net.seilent.funeplayer.wire.DelAnswer
 import net.seilent.funeplayer.wire.DeleteOffer
 import net.seilent.funeplayer.wire.Fault
+import net.seilent.funeplayer.wire.HandHit
+import net.seilent.funeplayer.wire.HandPick
+import net.seilent.funeplayer.wire.HandRound
 import net.seilent.funeplayer.wire.Item
 import net.seilent.funeplayer.wire.Query
 import net.seilent.funeplayer.wire.Reply
@@ -154,7 +162,7 @@ class FakeNative(private val fake: Fake, private val scope: CoroutineScope, priv
         Item.OutputsState(fake.settings.outputs.value),
         Item.EqState(fake.eq.view.value, fake.correction.view.value),
         Item.ScrobbleState(fake.scrobbling.view.value),
-        Item.LyricsState(fake.lyrics.fetch.value, fake.lyrics.revision.value),
+        Item.LyricsState(fake.lyrics.fetch.value, fake.lyrics.revision.value, search = true),
         photoState.value,
         Item.PlayState(fake.modes.prefs.value),
         Item.Books(fake.player.caps.speeds.isNotEmpty()),
@@ -175,7 +183,7 @@ class FakeNative(private val fake: Fake, private val scope: CoroutineScope, priv
             is Query.ArtOf -> Answer.Art(view.artRef(query.track))
             is Query.Favorite -> Answer.Flag(fake.favorites.has(query.track))
             is Query.Offset -> Answer.Number(fake.lyrics.offsetMs(query.track))
-            is Query.LyricText -> Answer.Text(fake.lyrics.lyrics(query.track))
+            is Query.LyricText -> Answer.Text(fake.lyrics.lyrics(query.track), own = false)
             is Query.Photo -> Answer.Photo(null)
             is Query.Credits -> Answer.Credits(0, 0, emptyList())
             Query.ArtLists -> Answer.ArtLists(emptyList(), emptyList())
@@ -186,7 +194,19 @@ class FakeNative(private val fake: Fake, private val scope: CoroutineScope, priv
             is Query.Deleting -> Answer.Flag((query.kind to query.id) in deleting)
             is Query.Artist -> Answer.Artist(view.artist(query.id))
             is Query.ChapterOffer -> Answer.Offer(null)
+            is Query.LyricSearch -> hits(query)
         }
+    }
+
+    private suspend fun hits(q: Query.LyricSearch): Answer.LyricHits {
+        val s = fake.lyrics.search(q.track) ?: return Answer.LyricHits(emptyList(), HandRound.Done)
+        val found = try {
+            s.search(q.title, q.artist).last()
+        } catch (e: Disconnected) {
+            return Answer.LyricHits(emptyList(), HandRound.Gone)
+        }
+        val round = if (found.round == LyricRound.Offline) HandRound.Offline else HandRound.Done
+        return Answer.LyricHits(found.hits.map { HandHit(it.key, it.title, it.artist, it.durationMs, "") }, round)
     }
 
     override fun art(generation: Long, ref: ArtRef, maxSide: Int): ArtFile? {
@@ -301,6 +321,7 @@ class FakeNative(private val fake: Fake, private val scope: CoroutineScope, priv
                 fake.artists(c.byAlbum)
                 artistsState.value = Item.ArtistsState(c.byAlbum)
             }
+            is Call.LyricPick -> pick(c)
         }
     } catch (e: Expired) {
         Reply.Expired(e.generation)
@@ -336,10 +357,23 @@ class FakeNative(private val fake: Fake, private val scope: CoroutineScope, priv
         return eq(stage(c.correction).restore(m.second))
     }
 
+    private suspend fun pick(c: Call.LyricPick): Reply = when (c.hit.key) {
+        UNSAVED_HIT -> Reply.LyricPicked(HandPick.Toast, PlayerLyrics.UNSAVED)
+        OWN_HIT -> Reply.LyricPicked(HandPick.Toast, PlayerLyrics.OWN_STAYS)
+        else -> when (val p = fake.lyrics.search(c.track)?.store(LyricHit(c.hit.title, c.hit.artist, c.hit.durationMs, c.hit.key))) {
+            null, LyricPicked.Empty -> Reply.LyricPicked(HandPick.Empty, null)
+            LyricPicked.Done -> Reply.LyricPicked(HandPick.Done, null)
+            LyricPicked.Offline -> Reply.LyricPicked(HandPick.Offline, null)
+            is LyricPicked.Toast -> Reply.LyricPicked(HandPick.Toast, p.line)
+        }
+    }
+
     private companion object {
         const val ART = "art"
         const val CALL_BYTES = "call bytes"
         const val NO_SOURCES = "no second source"
         const val NO_FETCH = "no fetched photos"
+        const val UNSAVED_HIT = "hit19"
+        const val OWN_HIT = "hit20"
     }
 }
