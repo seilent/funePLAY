@@ -1,5 +1,6 @@
 package net.seilent.funeplayer.wire
 
+import net.seilent.funekit.api.Down
 import net.seilent.funekit.api.PlayPrefs
 import net.seilent.funekit.api.ScanProgress
 import net.seilent.funekit.api.ScrobbleView
@@ -27,4 +28,5 @@ sealed interface Item {
     data class BrowseState(val session: Long, val revision: Long) : Item
     data class Books(val on: Boolean) : Item
     data class ArtistsState(val byAlbum: Boolean) : Item
+    data class DownState(val down: Down) : Item
 }

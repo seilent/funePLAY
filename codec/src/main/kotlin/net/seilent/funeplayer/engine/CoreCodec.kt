@@ -3,6 +3,7 @@ package net.seilent.funeplayer.engine
 import net.seilent.funekit.core.PlayEntry
 import net.seilent.funekit.api.Anchor
 import net.seilent.funekit.api.ArtRef
+import net.seilent.funekit.api.Down
 import net.seilent.funekit.api.EngineEvent
 import net.seilent.funekit.api.Kind
 import net.seilent.funekit.api.Listing
@@ -1179,6 +1180,10 @@ object CoreCodec {
                 int(18)
                 flag(i.byAlbum)
             }
+            is Item.DownState -> {
+                int(19)
+                int(i.down.ordinal)
+            }
         }
     }
 
@@ -1221,6 +1226,7 @@ object CoreCodec {
         16 -> Item.BrowseState(long(), long())
         17 -> Item.Books(flag())
         18 -> Item.ArtistsState(flag())
+        19 -> Item.DownState(Down.entries[int()])
         else -> throw IllegalArgumentException("item $tag")
     }
 

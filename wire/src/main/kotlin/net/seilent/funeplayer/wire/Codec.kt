@@ -3,6 +3,7 @@ package net.seilent.funeplayer.wire
 import android.os.Parcel
 import net.seilent.funekit.api.Anchor
 import net.seilent.funekit.api.ArtRef
+import net.seilent.funekit.api.Down
 import net.seilent.funekit.api.EngineEvent
 import net.seilent.funekit.api.Kind
 import net.seilent.funekit.api.Listing
@@ -1155,6 +1156,10 @@ fun Parcel.writeItem(i: Item) {
             writeInt(18)
             writeFlag(i.byAlbum)
         }
+        is Item.DownState -> {
+            writeInt(19)
+            writeInt(i.down.ordinal)
+        }
     }
 }
 
@@ -1212,6 +1217,7 @@ fun Parcel.readItem(): Item = when (val tag = readInt()) {
     16 -> Item.BrowseState(readLong(), readLong())
     17 -> Item.Books(readFlag())
     18 -> Item.ArtistsState(readFlag())
+    19 -> Item.DownState(Down.entries[readInt()])
     else -> throw IllegalArgumentException("item $tag")
 }
 

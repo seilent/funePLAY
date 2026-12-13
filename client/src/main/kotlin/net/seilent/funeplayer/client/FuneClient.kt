@@ -38,6 +38,7 @@ import net.seilent.funekit.api.ArtRef
 import net.seilent.funekit.api.BookSpot
 import net.seilent.funekit.api.Busy
 import net.seilent.funekit.api.Disconnected
+import net.seilent.funekit.api.Down
 import net.seilent.funekit.api.EngineEvent
 import net.seilent.funekit.api.Eq
 import net.seilent.funekit.api.EqResult
@@ -299,7 +300,7 @@ class FuneClient(
             if (l.binder !== binder) return
             link = null
             switchFrom = l.serial
-            _libState.update { it.copy(switching = true) }
+            _libState.update { it.copy(switching = true, down = Down.None) }
             up.value = 0
             scanLink.value = 0
             binder.unlinkToDeath(l.watch, 0)
@@ -1002,6 +1003,7 @@ class FuneClient(
                     is Item.BrowseState -> _browse.value = i
                     is Item.Books -> booksOn = i.on
                     is Item.ArtistsState -> _artists.value = i.byAlbum
+                    is Item.DownState -> _libState.update { it.copy(down = i.down) }
                     is Item.DacState -> {}
                 }
             }
