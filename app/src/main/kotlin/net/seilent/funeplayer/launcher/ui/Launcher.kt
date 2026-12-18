@@ -524,6 +524,7 @@ internal class LauncherParts(
     val idle: IdleClock?,
     val view: View,
     val artists: () -> Boolean?,
+    val photo: () -> Boolean?,
     val made: () -> String?,
 )
 
@@ -1129,7 +1130,7 @@ internal fun LauncherPages(
         musicHost.applied()
     }
     DisposableEffect(a, stack, inputGate, musicHost, homeState, idle, view) {
-        val off = onParts(LauncherParts(a, stack, inputGate, musicHost, homeState, menuHost.menu, idle, view, { artistSource?.byAlbum?.value }) { made })
+        val off = onParts(LauncherParts(a, stack, inputGate, musicHost, homeState, menuHost.menu, idle, view, { artistSource?.byAlbum?.value }, { photoSource?.on?.value }) { made })
         onDispose { off() }
     }
     LaunchedEffect(musicSource, musicHost) {

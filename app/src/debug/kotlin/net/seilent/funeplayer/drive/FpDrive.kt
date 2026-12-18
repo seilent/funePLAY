@@ -67,6 +67,7 @@ private class FpHost(private val context: Context, private val parts: LauncherPa
         val look = Look.of(Prefs.of(context).values.value, if (BuildConfig.SAVER_ON) SaverMode.On else SaverMode.Off).offered(AppOffers.offered)
         val made = parts.made()
         val artists = parts.artists()
+        val photo = parts.photo()
         return buildMap {
             put("accentHue", look.accentHue.toString())
             put("accentOff", onOff(look.accentOff))
@@ -88,6 +89,7 @@ private class FpHost(private val context: Context, private val parts: LauncherPa
             put("npWhenIdle", onOff(look.npWhenIdle))
             if (made != null) put("madeUp", made)
             if (artists != null) put("artists", if (artists) "album" else "track")
+            if (photo != null) put("artistPhoto", onOff(photo))
         }
     }
 }
