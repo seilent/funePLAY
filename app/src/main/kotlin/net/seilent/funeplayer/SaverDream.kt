@@ -56,13 +56,13 @@ import net.seilent.funekit.screens.host.playOf
 import net.seilent.funekit.screens.host.rememberNpFeeds
 import net.seilent.funekit.screens.music.nowplaying.NpFeed
 import net.seilent.funekit.screens.saver.SaverScreen
+import net.seilent.funekit.screens.saver.screenOffAfter
 import net.seilent.funeplayer.launcher.Prefs
 import net.seilent.funeplayer.launcher.ui.BackdropInputs
 import net.seilent.funeplayer.launcher.ui.artistBackdrop
 import net.seilent.funeplayer.launcher.ui.laidNav
 import net.seilent.funeplayer.launcher.ui.navHidden
 import net.seilent.funeplayer.launcher.ui.noPhone
-import net.seilent.funeplayer.launcher.ui.offAfter
 import net.seilent.funeplayer.launcher.ui.pageScaleKey
 import net.seilent.funeplayer.launcher.ui.rowOn
 import net.seilent.funeplayer.launcher.ui.watchInsets
@@ -228,7 +228,7 @@ class SaverDream : DreamService() {
             seen = t
             return
         }
-        seen = t - offAfter(this)
+        seen = t - screenOffAfter(this)
         lockAt = t + lockDelay()
         handler.postAtTime({ poll() }, token, t + POLL_MS)
     }
@@ -265,7 +265,7 @@ class SaverDream : DreamService() {
             seen = maxOf(t, due)
             from = "lock"
         }
-        val off = offAfter(this)
+        val off = screenOffAfter(this)
         val at = if (off == 0L) t else maxOf(t, seen + off)
         blank = true
         lock.release()

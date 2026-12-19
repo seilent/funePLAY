@@ -6,15 +6,11 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.database.ContentObserver
 import android.graphics.Rect
 import android.media.AudioManager
 import android.os.BatteryManager
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
-import android.provider.Settings
 import android.util.Log
 import android.view.View
 import androidx.activity.ComponentActivity
@@ -72,6 +68,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import net.seilent.funekit.screens.saver.KeepOn
 import net.seilent.funekit.screens.saver.SaverGate
 import net.seilent.funekit.screens.saver.SaverMode
+import net.seilent.funekit.screens.saver.rememberScreenOffAfter
 import net.seilent.funeplayer.Bars
 import net.seilent.funeplayer.BuildConfig
 import net.seilent.funeplayer.FuneApp
@@ -383,27 +380,6 @@ internal fun plugged(i: Intent?): Int = i?.getIntExtra(BatteryManager.EXTRA_PLUG
 
 internal fun saverGate(look: Look, plugged: Int, offAfterMs: Long): SaverGate =
     SaverGate(look.saver, plugged, offAfterMs, KeepOn(look.keepCharge, look.keepPlaying), look.saverBlur, look.saverLyrics)
-
-internal fun offAfter(c: Context): Long {
-    val v = Settings.System.getInt(c.contentResolver, Settings.System.SCREEN_OFF_TIMEOUT, 0)
-    return if (v <= 0 || v == Int.MAX_VALUE) 0L else v.toLong()
-}
-
-@Composable
-internal fun rememberOffAfter(): Long {
-    val context = LocalContext.current
-    var ms by remember(context) { mutableLongStateOf(offAfter(context)) }
-    DisposableEffect(context) {
-        val o = object : ContentObserver(Handler(Looper.getMainLooper())) {
-            override fun onChange(self: Boolean) {
-                ms = offAfter(context)
-            }
-        }
-        context.contentResolver.registerContentObserver(Settings.System.getUriFor(Settings.System.SCREEN_OFF_TIMEOUT), false, o)
-        onDispose { context.contentResolver.unregisterContentObserver(o) }
-    }
-    return ms
-}
 
 private fun level(i: Intent?): Int {
     val l = i?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
@@ -1411,7 +1387,7 @@ internal fun LauncherPages(
     val shown = layersShown(stack.phase, stack.top, turn, over === jumpOverlay, stack.jumpSettled, over?.kind)
     var plugged by remember { mutableIntStateOf(0) }
     val status = rememberStatus(playOf(feed), look, shown.volume, volume, musicSource?.settings?.sound ?: noSound) { plugged = it }
-    val offAfterMs = rememberOffAfter()
+    val offAfterMs = rememberScreenOffAfter()
     val saverGate = rememberUpdatedState(saverGate(look, plugged, offAfterMs))
     SideEffect { onStatus(status) }
     SideEffect { ds?.state?.composed = Screen.Drawer in shown.pages }
