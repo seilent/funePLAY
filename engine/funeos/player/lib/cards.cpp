@@ -1,13 +1,16 @@
 #include "cards.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <dirent.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
-#include <sys/statvfs.h>
 #include <unistd.h>
 
 #include "../board/board.h"
@@ -220,17 +223,354 @@ uint64_t card_floor(const std::string& data_dir, const std::string& dir, uint64_
     return card_need(dir, floor, margin) + slot_reserve(data_dir, pkg);
 }
 
+namespace {
+
+std::atomic<bool> cardfw_here{false};
+
+}
+
+void cardfw_hold(bool on) { cardfw_here = on; }
+
+std::string cardfw_run_dir() { return "/tmp/funeos"; }
+
+int cardfw_run_open()
+{
+    std::string run = cardfw_run_dir();
+    int fd = ::open(run.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
+        fprintf(stderr, "funeos: card writer lock run dir %s: %s\n", run.c_str(), strerror(errno));
+        return -1;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_uid != 0 || st.st_gid != 0 || (st.st_mode & 07777) != 0755) {
+        fprintf(stderr, "funeos: card writer lock run dir %s is not a root owned 755 directory\n", run.c_str());
+        ::close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+std::string cardfw_aside_name(const std::string& lock, const char* kind)
+{
+    static std::atomic<uint32_t> count{0};
+    return base_of(lock) + "." + kind + "." + std::to_string(getpid()) + "." + std::to_string(count.fetch_add(1));
+}
+
+int cardfw_lock_gate(int run, const std::string& lock)
+{
+    std::string name = base_of(lock) + ".gate";
+    int fd = ::openat(run, name.c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        fprintf(stderr, "funeos: card writer lock gate %s: %s\n", name.c_str(), strerror(errno));
+        return -1;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != 0 || (st.st_mode & 077) != 0) {
+        fprintf(stderr, "funeos: card writer lock gate %s is not a root owned private file\n", name.c_str());
+        ::close(fd);
+        return -1;
+    }
+    for (int i = 0; i < 50; i++) {
+        if (flock(fd, LOCK_EX | LOCK_NB) == 0)
+            return fd;
+        if (errno != EWOULDBLOCK && errno != EINTR)
+            break;
+        usleep(20000);
+    }
+    fprintf(stderr, "funeos: card writer lock gate %s busy\n", name.c_str());
+    ::close(fd);
+    return -1;
+}
+
+static bool cardfw_seize(int fd)
+{
+    struct stat st;
+    if (fstat(fd, &st) != 0)
+        return false;
+    return st.st_uid == 0 || (fchown(fd, 0, 0) == 0 && fchmod(fd, 0700) == 0);
+}
+
+static void cardfw_rm_at(int fd, int depth, int& left)
+{
+    int again = dup(fd);
+    DIR* d = again >= 0 ? fdopendir(again) : nullptr;
+    if (!d) {
+        if (again >= 0)
+            ::close(again);
+        return;
+    }
+    while (left > 0) {
+        dirent* e = readdir(d);
+        if (!e)
+            break;
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
+            continue;
+        left--;
+        if (unlinkat(fd, e->d_name, 0) == 0 || depth >= 8)
+            continue;
+        if (errno != EISDIR && errno != EPERM)
+            continue;
+        int sub = ::openat(fd, e->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (sub >= 0) {
+            cardfw_seize(sub);
+            cardfw_rm_at(sub, depth + 1, left);
+            ::close(sub);
+            unlinkat(fd, e->d_name, AT_REMOVEDIR);
+        }
+    }
+    closedir(d);
+}
+
+bool cardfw_lock_rm(int dirfd, const std::string& name, bool own)
+{
+    int fd = ::openat(dirfd, name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || (own && st.st_uid != 0)) {
+        ::close(fd);
+        return false;
+    }
+    int left = 4096;
+    cardfw_rm_at(fd, 0, left);
+    ::close(fd);
+    return unlinkat(dirfd, name.c_str(), AT_REMOVEDIR) == 0;
+}
+
+bool cardfw_lock_gone(int dirfd, const std::string& name)
+{
+    struct stat st;
+    if (fstatat(dirfd, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0)
+        return errno == ENOENT;
+    return S_ISDIR(st.st_mode) ? cardfw_lock_rm(dirfd, name, false) : unlinkat(dirfd, name.c_str(), 0) == 0;
+}
+
+bool cardfw_lock_root(int dirfd, const std::string& name)
+{
+    struct stat st;
+    return fstatat(dirfd, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode) && st.st_uid == 0;
+}
+
+bool cardfw_put_back(int run, const std::string& aside, int dirfd, const std::string& name)
+{
+    return renameat_noreplace(run, aside.c_str(), dirfd, name.c_str()) == 0;
+}
+
+static std::string cardfw_lock_path(int dirfd, const std::string& name, int run)
+{
+    return dirfd == run ? cardfw_run_dir() + "/" + name : name;
+}
+
+bool cardfw_lock_clear(int dirfd, const std::string& name, int run)
+{
+    std::string path = cardfw_lock_path(dirfd, name, run);
+    struct stat st;
+    if (fstatat(dirfd, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0)
+        return errno == ENOENT;
+    if (S_ISDIR(st.st_mode) && st.st_uid == 0)
+        return true;
+    if (!S_ISDIR(st.st_mode)) {
+        bool gone = unlinkat(dirfd, name.c_str(), 0) == 0 || errno == ENOENT;
+        fprintf(stderr, "funeos: card writer lock %s is not a directory, %s\n", path.c_str(),
+                gone ? "removed" : "not removed");
+        return gone;
+    }
+    std::string aside = cardfw_aside_name(name, "foreign");
+    if (renameat(dirfd, name.c_str(), run, aside.c_str()) != 0) {
+        if (errno == ENOENT)
+            return true;
+        fprintf(stderr, "funeos: card writer lock %s is owned by uid %u, not moved to %s: %s\n", path.c_str(),
+                (unsigned)st.st_uid, aside.c_str(), strerror(errno));
+        return false;
+    }
+    struct stat moved;
+    if (fstatat(run, aside.c_str(), &moved, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(moved.st_mode) && moved.st_uid == 0) {
+        fprintf(stderr, "funeos: card writer lock %s was a real lock, %s\n", path.c_str(),
+                cardfw_put_back(run, aside, dirfd, name) ? "put back" : "left aside");
+        return false;
+    }
+    fprintf(stderr, "funeos: card writer lock %s was owned by uid %u, moved to %s\n", path.c_str(), (unsigned)st.st_uid,
+            aside.c_str());
+    int fd = ::openat(run, aside.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0 || !cardfw_seize(fd))
+        fprintf(stderr, "funeos: card writer lock %s moved to %s not made root 0700: %s\n", path.c_str(), aside.c_str(),
+                strerror(errno));
+    if (fd >= 0)
+        ::close(fd);
+    if (!cardfw_lock_gone(run, aside))
+        fprintf(stderr, "funeos: card writer lock %s not removed, left for the next start\n", aside.c_str());
+    return true;
+}
+
+void cardfw_lock_sweep(int run)
+{
+    int fd = dup(run);
+    DIR* d = fd >= 0 ? fdopendir(fd) : nullptr;
+    if (!d) {
+        if (fd >= 0)
+            ::close(fd);
+        return;
+    }
+    std::vector<std::string> names;
+    while (dirent* e = readdir(d))
+        if (strstr(e->d_name, ".lock.foreign.") != nullptr || strstr(e->d_name, ".lock.stale.") != nullptr)
+            names.push_back(e->d_name);
+    closedir(d);
+    for (const std::string& n : names) {
+        int fd = ::openat(run, n.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (fd >= 0) {
+            cardfw_seize(fd);
+            ::close(fd);
+        }
+        if (!cardfw_lock_gone(run, n))
+            fprintf(stderr, "funeos: lock %s not removed, left for the next start\n", n.c_str());
+    }
+}
+
+bool cardfw_lock_live(int dirfd, const std::string& name, const std::string& proc)
+{
+    if (cardfw_here.load())
+        return true;
+    std::string pid = lock_pid(dirfd, name);
+    if (pid.empty() || pid.find_first_not_of("0123456789") != std::string::npos ||
+        pid.find_first_not_of('0') == std::string::npos)
+        return false;
+    std::vector<uint8_t> raw;
+    if (!read_file(proc + "/" + pid + "/cmdline", raw, 4096))
+        return false;
+    std::string text(raw.begin(), raw.end());
+    std::replace(text.begin(), text.end(), '\0', ' ');
+    std::vector<std::string> words;
+    for (size_t at = 0; at < text.size() && words.size() < 2;) {
+        size_t a = text.find_first_not_of(" \t\n", at);
+        if (a == std::string::npos)
+            break;
+        size_t b = std::min(text.find_first_of(" \t\n", a), text.size());
+        words.push_back(text.substr(a, b - a));
+        at = b;
+    }
+    for (const std::string& w : words)
+        if (base_of(w) == "funeos-cardfw" || base_of(w) == "funeos")
+            return true;
+    return false;
+}
+
+bool web_cardfw_held(const std::string& proc)
+{
+    return cardfw_lock_live(AT_FDCWD, kCardfwLock, proc) || cardfw_lock_live(AT_FDCWD, kCardfwLockOld, proc);
+}
+
+bool card_lock_gated(int dirfd, const std::string& name, int run)
+{
+    std::string me = std::to_string(getpid()), line = me + "\n", tmp = "pid." + me;
+    std::string path = cardfw_lock_path(dirfd, name, run);
+    bool root = true;
+    for (int i = 0; i < 4; i++) {
+        if (!cardfw_lock_clear(dirfd, name, run))
+            return false;
+        if (mkdirat(dirfd, name.c_str(), 0755) == 0) {
+            int d = ::openat(dirfd, name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            int f = d >= 0 ? ::openat(d, tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644) : -1;
+            bool ok = f >= 0;
+            const char* at = line.data();
+            size_t left = line.size();
+            while (ok && left > 0) {
+                ssize_t w = write(f, at, left);
+                if (w < 0 && errno == EINTR)
+                    continue;
+                if (w <= 0) {
+                    ok = false;
+                    break;
+                }
+                at += w;
+                left -= (size_t)w;
+            }
+            if (f >= 0)
+                ok = ::close(f) == 0 && ok;
+            ok = ok && renameat(d, tmp.c_str(), d, "pid") == 0;
+            if (d >= 0)
+                ::close(d);
+            if (ok)
+                return true;
+            cardfw_lock_rm(dirfd, name, true);
+            fprintf(stderr, "funeos: card writer lock not written\n");
+            return false;
+        }
+        if (errno != EEXIST) {
+            fprintf(stderr, "funeos: card writer lock %s not made: %s\n", path.c_str(), strerror(errno));
+            return false;
+        }
+        root = cardfw_lock_root(dirfd, name);
+        if (!root)
+            continue;
+        std::string p = lock_pid(dirfd, name);
+        struct stat st;
+        if (cardfw_lock_live(dirfd, name) ||
+            (p.empty() && (fstatat(dirfd, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0 ||
+                           (int64_t)st.st_mtime > (int64_t)time(nullptr) - 120)))
+            return false;
+        std::string s = cardfw_aside_name(name, "stale");
+        if (renameat(dirfd, name.c_str(), run, s.c_str()) != 0)
+            return false;
+        if (lock_pid(run, s) != p) {
+            cardfw_put_back(run, s, dirfd, name);
+            return false;
+        }
+        bool gone = cardfw_lock_gone(run, s);
+        bool digits = !p.empty() && p.find_first_not_of("0123456789") == std::string::npos;
+        fprintf(stderr, "funeos: stale card writer lock %s of %s %s\n", path.c_str(), digits ? p.c_str() : "no pid",
+                gone ? "removed" : "moved aside");
+    }
+    if (!root)
+        fprintf(stderr, "funeos: card writer lock %s is not a root owned directory, not taken\n", path.c_str());
+    return false;
+}
+
+bool card_lock()
+{
+    std::string name = base_of(kCardfwLock);
+    int run = cardfw_run_open();
+    if (run < 0)
+        return false;
+    int gate = cardfw_lock_gate(run, name);
+    bool ok = gate >= 0 && card_lock_gated(run, name, run);
+    if (ok && !card_lock_gated(AT_FDCWD, kCardfwLockOld, run)) {
+        cardfw_lock_rm(run, name, true);
+        ok = false;
+    }
+    if (gate >= 0)
+        ::close(gate);
+    ::close(run);
+    return ok;
+}
+
+void card_unlock()
+{
+    std::string me = std::to_string(getpid());
+    for (const char* lk : {kCardfwLockOld, kCardfwLock})
+        if (lock_pid(AT_FDCWD, lk) == me)
+            cardfw_lock_rm(AT_FDCWD, lk, true);
+}
+
+bool cardfw_counts()
+{
+    static const bool counts = [] {
+        std::vector<uint8_t> b;
+        bool on = read_file("/usr/libexec/funeos-cardfw", b, 1u << 20, O_NOFOLLOW) &&
+                  std::string(b.begin(), b.end()).find("    named \"$1\" funeos-cardfw funeos\n") != std::string::npos;
+        if (!on)
+            fprintf(stderr, "funeos: cardfw does not count the player, sent images stored with no card writer lock\n");
+        return on;
+    }();
+    return counts;
+}
+
 void CardStore::attach(const std::string& data_dir, Persist* p, bool pkg)
 {
     data_ = data_dir;
     root_ = data_dir + "/" + kCardsDir;
     persist_ = p;
     pkg_ = pkg;
-    if (!free_bytes)
-        free_bytes = [d = data_]() -> uint64_t {
-            struct statvfs v;
-            return statvfs(d.c_str(), &v) == 0 ? (uint64_t)v.f_bavail * v.f_frsize : UINT64_MAX;
-        };
 }
 
 void CardStore::keep_spot()
@@ -414,7 +754,7 @@ bool CardStore::adopt(const std::string& dir, const CardId& c, const std::string
 void CardStore::remove(const std::string& dir)
 {
     if (persist_)
-        persist_->call([dir] { rm_flat(dir); });
+        drop_seq_ = persist_->call([dir] { rm_flat(dir); });
     else
         rm_flat(dir);
 }
@@ -423,7 +763,12 @@ void CardStore::prune(const std::string& keep)
 {
     auto stale = [this](const std::string& g) { return !exists(root_ + "/" + g); };
     gone_.erase(std::remove_if(gone_.begin(), gone_.end(), stale), gone_.end());
-    uint64_t free = free_bytes ? free_bytes() : UINT64_MAX;
+    uint64_t free = 0;
+    if (!fs_free(data_, free)) {
+        fprintf(stderr, "funeos: cards: free room of %s not read: %s, no card dir dropped\n", data_.c_str(),
+                strerror(errno));
+        return;
+    }
     bool slot = pkg_ && exists(data_ + "/player");
     uint64_t need = floor_for(keep);
     if (free >= need) {
@@ -490,8 +835,10 @@ void CardStore::drop(const CardId& c)
 
 void CardStore::tidy()
 {
-    for (const std::string& e : entries())
-        remove_tmp(root_ + "/" + e);
+    for (const std::string& e : entries()) {
+        std::string d = root_ + "/" + e;
+        remove_tmp(d, finish_pair(d));
+    }
 }
 
 void CardStore::wipe(const std::string& dir)

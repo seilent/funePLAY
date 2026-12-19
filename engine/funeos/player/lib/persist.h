@@ -44,9 +44,10 @@ public:
     ~Persist();
     void start();
     void stop();
-    uint64_t write(const std::string& path, std::vector<uint8_t> data, const std::string& tmp = "", mode_t mode = 0644);
+    uint64_t write(const std::string& path, std::vector<uint8_t> data, const std::string& tmp = "", mode_t mode = 0644,
+                   WriteForm form = WriteForm::Replace);
     uint64_t write(const std::string& path, std::shared_ptr<const void> owner, std::vector<Segment> segs,
-                   mode_t mode = 0644);
+                   mode_t mode = 0644, WriteForm form = WriteForm::Replace);
     uint64_t remove(const std::string& path, const std::string& keep);
     uint64_t remove_batch(const std::string& root, std::vector<std::string> paths, std::vector<std::string> dirs,
                           std::function<bool()> card);
@@ -56,7 +57,8 @@ public:
     std::function<int(int, const char*, const char*, bool)> rename_at = rename_list;
     void set_batch_hook(std::function<void(const char*, const std::string&)> f) { batch_hook_ = std::move(f); }
     uint64_t call(std::function<void()> fn);
-    uint64_t call(const std::string& path, std::function<void()> fn, std::function<void()> failed);
+    uint64_t call(const std::string& path, std::function<void()> fn, std::function<void()> failed,
+                  bool gated = true);
     uint64_t write_new(const std::string& dir, const std::string& base, const std::string& ext, std::vector<uint8_t> data);
     uint64_t write_dir(const std::string& dir, const std::string& base, PersistFiles files);
     std::vector<PersistMade> take_made(const std::vector<uint64_t>& seqs);
@@ -67,6 +69,7 @@ public:
     pid_t tid() const { return tid_.load(); }
     bool cpu_clock(clockid_t& id);
     uint64_t done_below();
+    void wait_done(uint64_t seq);
     std::vector<uint64_t> take_failed(const std::vector<uint64_t>& seqs);
     void gate(int jobs);
     void set_card_gate(std::function<bool()> begin, std::function<void()> end);
@@ -78,8 +81,9 @@ public:
 private:
     struct Job {
         std::string path, tmp, keep, dir, base, ext;
-        bool unlink = false, made = false, tree = false;
+        bool unlink = false, made = false, tree = false, ungated = false;
         mode_t mode = 0644;
+        WriteForm form = WriteForm::Replace;
         std::function<void()> fn, failed;
         PersistFiles files;
         std::vector<uint8_t> data;
@@ -89,6 +93,7 @@ private:
         std::vector<uint64_t> replaced;
     };
     uint64_t push(Job j);
+    uint64_t below() const;
     void fail(const Job& j);
     void run();
     bool under(const std::string& path) const;
@@ -126,7 +131,7 @@ private:
     std::atomic<pid_t> tid_{0};
 };
 
-void remove_tmp(const std::string& dir);
+bool remove_tmp(const std::string& dir, const std::string& keep = "");
 std::string write_new_file(const std::string& dir, const std::string& base, const std::string& ext,
                            const std::vector<uint8_t>& data, int& err);
 std::string commit_dir(const std::string& tmp, const std::string& base, int& err,

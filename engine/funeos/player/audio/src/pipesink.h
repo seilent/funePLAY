@@ -128,6 +128,7 @@ public:
     int write(const void* data, uint32_t frames) override;
     bool position(uint32_t& delay, timespec& ts) override;
     bool flush() override;
+    void stop() override;
     void drain() override;
     void close() override;
     uint32_t xruns() const override;

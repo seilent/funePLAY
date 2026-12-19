@@ -9,8 +9,8 @@
 #include <cstring>
 #include <iterator>
 #include <pthread.h>
-#include <sys/eventfd.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 #include <unordered_map>
 
@@ -84,12 +84,7 @@ bool load_eq_files(const std::string& dir, std::vector<std::string>& out)
     return true;
 }
 
-void signal_fd(int fd)
-{
-    uint64_t one = 1;
-    ssize_t r = write(fd, &one, sizeof one);
-    (void)r;
-}
+void signal_fd(plat::WakeFd fd) { plat::wake_signal(fd); }
 
 }
 
@@ -107,13 +102,13 @@ bool Library::start(const ScanOptions& o, Persist* persist, bool scan_now, bool 
         store_.keep_spot();
         store_.tidy();
     }
-    efd_ = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-    if (efd_ < 0)
+    efd_ = plat::wake_open();
+    if (!plat::wake_ok(efd_))
         return false;
     want_ = confirm_ = scan_now;
     asked_ = scan_now ? 1 : 0;
     th_ = std::thread([this] { run(); });
-    pthread_setname_np(th_.native_handle(), "fd-library");
+    plat::name_thread(th_.native_handle(), "fd-library");
     return true;
 }
 
@@ -127,9 +122,9 @@ void Library::stop()
     cv_.notify_all();
     if (th_.joinable())
         th_.join();
-    if (efd_ >= 0) {
-        ::close(efd_);
-        efd_ = -1;
+    if (plat::wake_ok(efd_)) {
+        plat::wake_close(efd_);
+        efd_ = plat::kNoWake;
     }
 }
 
@@ -206,6 +201,22 @@ uint32_t Library::rescan(bool confirm)
     return n;
 }
 
+uint32_t Library::rescan_sourceless()
+{
+    uint32_t n;
+    {
+        std::lock_guard<std::mutex> l(mu_);
+        touched_by_.clear();
+        sourceless_ = true;
+        want(false);
+        full_ = true;
+        touched_.clear();
+        n = ask();
+    }
+    cv_.notify_all();
+    return n;
+}
+
 uint32_t Library::rebuild()
 {
     uint32_t n;
@@ -271,19 +282,30 @@ std::string Library::scan_card() const
     return raw_card_;
 }
 
-void Library::rescan_paths(const std::vector<std::string>& paths)
+void Library::rescan_paths(const std::vector<std::string>& paths, const std::vector<LogBy>& by)
 {
     {
         std::lock_guard<std::mutex> l(mu_);
-        if (!full_) {
-            for (const std::string& p : paths) {
-                if (p.size() <= o_.root.size() || p.compare(0, o_.root.size(), o_.root) != 0 || p[o_.root.size()] != '/')
-                    continue;
-                std::string rel = p.substr(o_.root.size() + 1);
-                if (rel.empty() || rel[0] == '.' || rel.find("/.") != std::string::npos)
-                    continue;
+        if (by.empty()) {
+            touched_by_.clear();
+            sourceless_ = true;
+        }
+        bool keep = !sourceless_;
+        for (size_t i = 0; i < paths.size() && (!full_ || (keep && i < by.size())); i++) {
+            const std::string& p = paths[i];
+            if (p.size() <= o_.root.size() || p.compare(0, o_.root.size(), o_.root) != 0 || p[o_.root.size()] != '/')
+                continue;
+            std::string rel = p.substr(o_.root.size() + 1);
+            if (rel.empty() || rel[0] == '.' || rel.find("/.") != std::string::npos)
+                continue;
+            if (keep && i < by.size())
+                touched_by_[rel] = by[i];
+            if (!full_)
                 touched_.push_back(rel);
-            }
+        }
+        if (touched_by_.size() > kTouchedMax)
+            touched_by_.clear();
+        if (!full_) {
             if (touched_.size() > kTouchedMax) {
                 full_ = true;
                 touched_.clear();
@@ -305,6 +327,8 @@ void Library::hold(bool on)
         cancel_ = on;
         holding_ = on;
         if (on) {
+            touched_by_.clear();
+            sourceless_ = true;
             gen_++;
             done_ = ArtistKeys{};
             done_ready_ = false;
@@ -332,6 +356,8 @@ void Library::card(const CardReq& r)
         answer_ = ScanStatus::CardOut;
         confirm_ = true;
         touched_.clear();
+        touched_by_.clear();
+        sourceless_ = false;
         full_ = false;
         reparse_ = false;
         cancel_ = true;
@@ -406,11 +432,8 @@ std::shared_ptr<const Snapshot> Library::take(std::vector<uint32_t>* newest, std
                                               std::shared_ptr<const KeyTable>* keys,
                                               std::shared_ptr<const AlbumArtistList>* artists)
 {
-    uint64_t v;
-    if (efd_ >= 0) {
-        ssize_t r = read(efd_, &v, sizeof v);
-        (void)r;
-    }
+    if (plat::wake_ok(efd_))
+        plat::wake_drain(plat::wake_fd(efd_));
     std::lock_guard<std::mutex> l(mu_);
     std::shared_ptr<const Snapshot> s;
     s.swap(ready_);
@@ -566,7 +589,10 @@ std::shared_ptr<const Snapshot> Library::switch_to(const CardReq& r, uint32_t ge
     dir_ = r.present ? store_.find(r.id) : "";
     o_.data_dir = dir_.empty() ? store_.root() : dir_;
     std::string err;
-    bool known = !dir_.empty() && !id_.fs.empty() && Snapshot::probe(dir_, &err);
+    bool named = !dir_.empty() && !id_.fs.empty();
+    if (named)
+        finish_pair(dir_);
+    bool known = named && Snapshot::probe(dir_, &err);
     {
         std::lock_guard<std::mutex> l(mu_);
         if (gen == card_gen_)
@@ -623,10 +649,12 @@ void Library::mount_card(const std::string& names, uint32_t gen, std::shared_ptr
 
 void Library::run()
 {
+    plat::enter_thread("fd-library", plat::Role::Library);
     tid_ = self_tid();
     boot_ = true;
     std::string err;
     std::shared_ptr<const Snapshot> cur;
+    bool marked = false;
     if (cards_)
         store_.finish_tmp();
     if (!cards_) {
@@ -642,11 +670,12 @@ void Library::run()
     for (;;) {
         enum class Job { Card, Formatted, Artists, Mount, Scan } job;
         ScanOptions so;
+        LogHint sources;
         CardReq req;
         std::string names;
         std::vector<CardId> fmt;
         uint32_t gen, want = 0, asked = 0;
-        bool lent = false;
+        bool lent = false, sourceless = false;
         std::string mark0;
         {
             std::unique_lock<std::mutex> l(mu_);
@@ -693,6 +722,9 @@ void Library::run()
                     so.touched.erase(std::unique(so.touched.begin(), so.touched.end()), so.touched.end());
                 }
                 touched_.clear();
+                sources.swap(touched_by_);
+                sourceless = sourceless_;
+                sourceless_ = false;
                 full_ = false;
             }
         }
@@ -727,8 +759,10 @@ void Library::run()
             continue;
         }
         boot_done();
-        if (cards_)
+        if (cards_) {
             store_.prune(dir_);
+            so.drop_seq = store_.drop_seq();
+        }
         found_ = 0;
         so.on_file = [this, &cur](const std::atomic<bool>& cancel) {
             if (cancel.load())
@@ -747,6 +781,10 @@ void Library::run()
         moves.swap(st.moves);
         IdMoves ids;
         ids.swap(st.ids);
+        LogDiff diff;
+        diff.moves.swap(st.moved);
+        diff.side.swap(st.side);
+        diff.walked.swap(st.walked);
         std::string of = so.partial ? " of " + std::to_string(so.touched.size()) + " paths" : "";
         std::string raw = st.raw_why.empty() ? ""
                           : st.raw_failed
@@ -794,11 +832,14 @@ void Library::run()
             auto t1 = std::chrono::steady_clock::now();
             keys_ms = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
         }
-        bool now_card;
+        bool now_card, quitting;
         size_t kept = keys.keep.size(), left = 0, old = keys.old.size();
         {
             std::lock_guard<std::mutex> l(mu_);
             now_card = gen == card_gen_;
+            quitting = quit_;
+            sourceless = sourceless || sourceless_;
+            diff.card = now_card ? mseq_.card.id : 0;
             fresh = fresh && now_card;
             last_ = st;
             if (now_card && (st.status == ScanStatus::Done || st.raw_defect)) {
@@ -854,9 +895,11 @@ void Library::run()
                 answer_ = st.status;
                 answer_ok_ = st.status == ScanStatus::Done && st.error.empty();
             }
-            fails_ += !again && now_card && st.status == ScanStatus::Failed;
+            fails_ += !again && now_card &&
+                      (st.status == ScanStatus::Failed || (st.status == ScanStatus::Done && !st.error.empty()));
             rebuilding_ = 0;
             if (again) {
+                sourceless_ = sourceless;
                 this->want(so.confirm);
                 reparse_ = reparse_ || so.reparse;
                 if (so.partial && !full_)
@@ -869,8 +912,28 @@ void Library::run()
                 ack_ = gen_.load();
         }
         cv_.notify_all();
+        if (on_scanned && !marked && !quitting) {
+            marked = true;
+            on_scanned();
+        }
         if (done)
             log_info("funeos: scan artist keys %zu kept, %zu left, %zu old in %lld ms\n", kept, left, old, keys_ms);
+        if (done && now_card && !quitting && st.error != "cancelled" && diff.card && log_seam.reconcile) {
+            struct statvfs v;
+            diff.now = next;
+            diff.before = cur;
+            diff.status = st.status;
+            diff.read_only = statvfs(o_.root.c_str(), &v) == 0 && (v.f_flag & ST_RDONLY);
+            diff.partial = so.partial;
+            diff.side_lrc = st.side_lrc;
+            diff.lrc_all = st.lrc_all;
+            diff.lrc_dirs = st.lrc_dirs;
+            diff.tracks = next->tracks();
+            diff.playlists = st.playlists;
+            if (!sources.empty() && !sourceless)
+                diff.hint = std::make_shared<const LogHint>(std::move(sources));
+            log_seam.reconcile(diff);
+        }
         if (fresh)
             cur = next;
         if (fresh || (done && now_card))
@@ -1342,13 +1405,15 @@ std::vector<std::string> track_info(const Snapshot& s, uint32_t track, std::stri
     if (t.rate)
         put("rate", std::to_string(t.rate) + " hz");
     Codec c = (Codec)t.codec;
-    if ((c == Codec::Dsf || c == Codec::Dff) && t.rate >= 44100)
+    if ((c == Codec::Dsf || c == Codec::Dff || (c == Codec::WavPack && t.depth == 1)) && t.rate >= 44100)
         put("dsd", "dsd" + std::to_string(t.rate / 44100));
-    else if ((c == Codec::Flac || c == Codec::Alac || c == Codec::Wav || c == Codec::Ape || c == Codec::Aiff ||
-              c == Codec::Caf) && t.depth)
+    else if (((c == Codec::Flac || c == Codec::Alac || c == Codec::Wav || c == Codec::Ape || c == Codec::Aiff ||
+               c == Codec::Caf) && t.depth) || (c == Codec::WavPack && t.depth > 1))
         put("bits", std::to_string(t.depth) + " bit");
     if (t.channels)
-        put("channels", std::to_string(t.channels) + " ch");
+        put("channels", t.channels == 2   ? "stereo"
+                        : t.channels == 1 ? "mono"
+                                          : std::to_string(t.channels) + " channels");
     PathRec rec;
     if (!s.path(track, rec))
         return out;

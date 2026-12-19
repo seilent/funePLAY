@@ -387,6 +387,8 @@ bool RouteSink::position(uint32_t& delay, timespec& ts) { return cur_->position(
 
 bool RouteSink::flush() { return cur_->flush(); }
 
+void RouteSink::stop() { cur_->stop(); }
+
 void RouteSink::drain() { cur_->drain(); }
 
 void RouteSink::close() { cur_->close(); }

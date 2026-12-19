@@ -17,13 +17,13 @@ case $board in
     a105) board_flags=(-DFD_BOARD_A105 -DFD_NET=1) out=${2:-$here/out}/a105 arch=a64 ;;
     pb) board_flags=(-DFD_BOARD_PB -DFD_NET=0) out=${2:-$here/out}/pb arch=a64g ;;
     dx160) board_flags=(-DFD_BOARD_DX160 -DFD_NET=1) out=${2:-$here/out}/dx160 arch=a64 ;;
-    a30) board_flags=(-DFD_BOARD_A30 -DFD_NET=0) out=${2:-$here/out}/a30 arch=a32 ;;
+    a30) board_flags=(-DFD_BOARD_A30 -DFD_NET=1) out=${2:-$here/out}/a30 arch=a32 ;;
     a40) board_flags=(-DFD_BOARD_A40 -DFD_NET=0) out=${2:-$here/out}/a40 arch=a32 ;;
     a50) board_flags=(-DFD_BOARD_A50 -DFD_NET=0) out=${2:-$here/out}/a50 arch=a32 ;;
     *) echo "build.sh: BOARD $board, want ap80, v1, r1, a105, pb, dx160, a30, a40 or a50" >&2; exit 2 ;;
 esac
 
-fa_srcs=(eq eqfit source chunks decoder dec_dr dec_mp3 dec_mp4 dec_adts aac_fdk aac_core dec_caf dec_ogg dec_ape dec_dsd alac mp4 caf engine output
+fa_srcs=(eq eqfit source chunks decoder dec_dr dec_mp3 dec_mp4 dec_adts aac_fdk aac_core dec_caf dec_ogg dec_ape dec_wv dec_dsd alac mp4 caf engine output
     queue session state jack resample ratestage pipesink xfeed width tube stretch)
 [[ $board == a105 ]] && fa_srcs+=(jackext prefetch)
 [[ $board == pb ]] && fa_srcs+=(namedsink hostvolume)
@@ -69,6 +69,7 @@ tarballs=(
     "tremor-820fb3237ea81af44c9cc468c8b4e20128e3e5ad 3974455fe776a41615f60e05c85733c1bb78bff310794cbb0236f8af4b44f583"
     "opus-1.5.2 65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1"
     "opusfile-0.12 118d8601c12dd6a44f52423e68ca9083cc9f2bfe72da7a8c1acb22a80ae3550b"
+    "wavpack-5.9.0 b5291bc4e6d69ebbd3da3800c5bf4a70f19bb92679b23e09b3b612c1e648d1ff tar.xz"
 )
 
 lib_url() {
@@ -121,6 +122,7 @@ ogg=$cache/src/libogg-1.3.5
 tremor=$cache/src/tremor-820fb3237ea81af44c9cc468c8b4e20128e3e5ad
 opus=$cache/src/opus-1.5.2
 opusfile=$cache/src/opusfile-0.12
+wavpack=$cache/src/wavpack-5.9.0
 lic=$out/licenses
 if ((lsmode == 0)); then
     mkdir -p "$cache/inc" "$cache/src" "$out"
@@ -135,10 +137,10 @@ if ((lsmode == 0)); then
     done
     lib_fetch demac-copying "$demac/COPYING" "$demac_copying_sha"
     for d in "${tarballs[@]}"; do
-        read -r name sha <<<"$d"
+        read -r name sha suf <<<"$d"
         [[ $board == pb && $name == tinyalsa-* ]] && continue
-        lib_fetch "$name" "$cache/src/$name.tar.gz" "$sha"
-        unpack "$name" "$cache/src/$name.tar.gz"
+        lib_fetch "$name" "$cache/src/$name.${suf:-tar.gz}" "$sha"
+        unpack "$name" "$cache/src/$name.${suf:-tar.gz}"
     done
 
     lib_fetch libmad-debian "$cache/src/$mad_deb" "$mad_deb_sha"
@@ -165,6 +167,7 @@ if ((lsmode == 0)); then
     cp "$tremor/COPYING" "$lic/tremor.txt"
     cp "$opus/COPYING" "$lic/opus.txt"
     cp "$opusfile/COPYING" "$lic/opusfile.txt"
+    cp "$wavpack/COPYING" "$lic/wavpack.txt"
     [[ $board == pb ]] || cp "$tinyalsa/NOTICE" "$lic/tinyalsa.txt"
     sed -n '/^This software is available as a choice/,$p' "$cache/inc/dr_flac.h" | sed '$d' > "$lic/dr_libs.txt"
 fi
@@ -297,6 +300,10 @@ build() {
     for s in crc decoder filter_1280_15 filter_16_11 filter_256_13 filter_32_10 filter_64_11 parser predictor; do
         list+=("$cc|$demac/$s.c|$obj/demac/$s.o|-std=gnu23 -w -fwrapv -I$demac")
     done
+    for s in common_utils decorr_utils entropy_utils open_utils read_words unpack unpack_floats unpack_seek \
+        unpack_utils tags unpack_dsd; do
+        list+=("$cc|$wavpack/src/$s.c|$obj/wavpack/$s.o|-std=gnu23 -w -fwrapv -DENABLE_DSD -I$wavpack/include")
+    done
     local ogen=$out/$target/gen/ogg
     if ((lsmode == 0)); then
         mkdir -p "$ogen/ogg"
@@ -323,6 +330,14 @@ build() {
     for s in mdct block window synthesis info floor1 floor0 res012 mapping0 registry codebook sharedbook; do
         list+=("$cc|$tremor/$s.c|$obj/tremor/$s.o|-std=gnu23 -w -I$tremor $ogginc")
     done
+    local fgen=$out/$target/gen/drflac
+    if ((lsmode == 0)); then
+        mkdir -p "$fgen"
+        patch --fuzz=0 --batch --forward --no-backup-if-mismatch -s -r - -o "$fgen/dr_flac.h.tmp" "$cache/inc/dr_flac.h" \
+            < "$here/patches/dr_flac-speed.patch" || { echo "build.sh: dr_flac-speed.patch does not apply" >&2; exit 1; }
+        cmp -s "$fgen/dr_flac.h.tmp" "$fgen/dr_flac.h" 2>/dev/null && rm "$fgen/dr_flac.h.tmp" ||
+            mv "$fgen/dr_flac.h.tmp" "$fgen/dr_flac.h"
+    fi
     local oflags="-std=gnu23 -w -DOPUS_BUILD -DFIXED_POINT -DDISABLE_FLOAT_API -DVAR_ARRAYS -DHAVE_LRINT -DHAVE_LRINTF -I$opus/include -I$opus/celt -I$opus/silk -I$opus/silk/fixed"
     for s in $(mk_list "$opus/opus_sources.mk" OPUS_SOURCES) $(mk_list "$opus/silk_sources.mk" SILK_SOURCES) \
         $(mk_list "$opus/silk_sources.mk" SILK_SOURCES_FIXED) $(mk_list "$opus/celt_sources.mk" CELT_SOURCES); do
@@ -331,7 +346,7 @@ build() {
     for s in info internal opusfile stream; do
         list+=("$cc|$opusfile/src/$s.c|$obj/opusfile/$s.o|-std=gnu23 -w -DOP_FIXED_POINT -DOP_DISABLE_FLOAT_API -DOP_DISABLE_HTTP -DOP_HAVE_LRINTF -I$opusfile/include -I$opus/include $ogginc")
     done
-    local inc="-I$here/src -I$cache/inc -I$demac -I$mad -I$alac ${fdk_inc[*]} -I$tremor -I$opusfile/include -I$opus/include $ogginc"
+    local inc="-I$here/src -I$fgen -I$cache/inc -I$demac -I$wavpack/include -I$mad -I$alac ${fdk_inc[*]} -I$tremor -I$opusfile/include -I$opus/include $ogginc"
     local fadef="-DFPM_64BIT -DSIZEOF_INT=4 -DSIZEOF_LONG=$sizeof_long -DSIZEOF_LONG_LONG=8" faf
     read -r -a faf <<<"$fadef $inc"
     if ((lsmode == 0)); then
@@ -381,6 +396,7 @@ build() {
                 list+=("$cc|$tinyalsa/src/$s.c|$obj/tinyalsa/$s.o|-std=gnu23 -w $tinc")
             done
             list+=("$cxx|$here/src/play.cpp|$obj/fa/play.o|-std=c++17 -Wextra -Wno-unused-parameter $inc -I$tinyalsa/include")
+            list+=("$cxx|$repo/player/lib/util.cpp|$obj/lib/util.o|-std=c++17 -Wextra -Wno-unused-parameter $fadef $inc")
         fi
     fi
 
@@ -394,9 +410,9 @@ build() {
     done
     drain
 
-    local libobjs=("$obj/@find:fdk,mad,alac,ogg,tremor,opus,opusfile,demac") fa_objs
+    local libobjs=("$obj/@find:fdk,mad,alac,ogg,tremor,opus,opusfile,demac,wavpack") fa_objs
     ((lsmode)) || mapfile -t libobjs < <(find "$obj/fdk" "$obj/mad" "$obj/alac" "$obj/ogg" "$obj/tremor" "$obj/opus" \
-        "$obj/opusfile" "$obj/demac" -name '*.o' | sort)
+        "$obj/opusfile" "$obj/demac" "$obj/wavpack" -name '*.o' | sort)
     fa_objs=()
     for s in "${fa_srcs[@]}"; do
         fa_objs+=("$obj/fa/$s.o")
@@ -416,7 +432,7 @@ build() {
     if ((dev)); then
         local tobjs=("$obj/@find:tinyalsa")
         ((lsmode)) || mapfile -t tobjs < <(find "$obj/tinyalsa" -name '*.o' | sort)
-        local play_objs=("$obj/fa/play.o" "$obj/fa/alsa.o" "$obj/fa/alsamixer.o" "${fa_objs[@]}" "${libobjs[@]}" "${tobjs[@]}")
+        local play_objs=("$obj/fa/play.o" "$obj/lib/util.o" "$obj/fa/alsa.o" "$obj/fa/alsamixer.o" "${fa_objs[@]}" "${libobjs[@]}" "${tobjs[@]}")
         linkto "$out/$target/funeos-play" "$cxx" $arch_flags "${play_objs[@]}" "${ldflags[@]}" \
             -Wl,-Map,"$out/$target/funeos-play.map"
         local roots=(-Wl,-u,@roots) sym vobjs=("$obj/fa/alsa.o" "$obj/fa/pipesink.o" "$obj/fa/alsamixer.o")
@@ -483,7 +499,7 @@ if [[ $what == "$arch" || $what == all || $what == gen-dev ]]; then
         root=" --sysroot=$sysroot"
     fi
     build "$arch" "$bin/$tc_host-gcc" "$bin/$tc_host-g++" "$bin/$tc_host-strip" \
-        "${tc_cpu[*]} -ffile-prefix-map=$repo=. -ffile-prefix-map=$cache=cache$root" "$tc_long"
+        "${tc_cpu[*]} -ffile-prefix-map=$repo=. -ffile-prefix-map=$cache=cache -ffile-prefix-map=$out/$arch/gen/drflac=gen/drflac$root" "$tc_long"
 fi
 if [[ $what == host || $what == all || $what == gen ]]; then
     build host gcc g++ strip "" 8

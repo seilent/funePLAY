@@ -5,7 +5,9 @@
 "tremor-820fb3237ea81af44c9cc468c8b4e20128e3e5ad 3974455fe776a41615f60e05c85733c1bb78bff310794cbb0236f8af4b44f583"
 "opus-1.5.2 65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1"
 "opusfile-0.12 118d8601c12dd6a44f52423e68ca9083cc9f2bfe72da7a8c1acb22a80ae3550b"
-build.sh 272cd45d922d8ce93828cde41ee60678c3a7030cc4b0e79f4d834b7e91f05e9c
+"wavpack-5.9.0 b5291bc4e6d69ebbd3da3800c5bf4a70f19bb92679b23e09b3b612c1e648d1ff tar.xz"
+build.sh e3d665a85ffef0896cd73f6ff6a77126a9cb47a72148915743d176daf48c5f5d
+e94df5e78d6c55903fa7d8e410f06ae7c40574e57b4bfc86eea0db4e4fff6442  patches/dr_flac-speed.patch
 d82ab1dc1be3807cacf22179d5f35e97c74c69526fcbae35b0239c5341101c31  patches/tremor-rescale64.patch
 own dr_rev=dfe8377631000664666519fdb83da193fd8037f4
 own flac_url=https://raw.githubusercontent.com/mackron/dr_libs/$dr_rev/dr_flac.h
@@ -15,6 +17,7 @@ own ogg_url=https://downloads.xiph.org/releases/ogg/libogg-1.3.5.tar.gz
 own tremor_url=https://gitlab.xiph.org/xiph/tremor/-/archive/820fb3237ea81af44c9cc468c8b4e20128e3e5ad/tremor-820fb3237ea81af44c9cc468c8b4e20128e3e5ad.tar.gz
 own opus_url=https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz
 own opusfile_url=https://downloads.xiph.org/releases/opus/opusfile-0.12.tar.gz
+own wavpack_url=https://github.com/dbry/WavPack/releases/download/5.9.0/wavpack-5.9.0.tar.xz
 own mp3_sha=997b7ee18de6e6b81e2a83f1ea9fc62aef25c62b28d48db95635f49e65de0a2f
 own mac_ver=13.46
 own mac_url=https://monkeysaudio.com/files/MAC_1346_SDK.zip

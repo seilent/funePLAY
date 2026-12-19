@@ -7,6 +7,8 @@ namespace fd {
 
 enum class HoldKind { Release, Gone };
 
+enum class AppendKind { Proven, Copy, Restart };
+
 class CardUser {
 public:
     virtual ~CardUser() {}
@@ -19,6 +21,7 @@ public:
     virtual void card_masked(bool on) = 0;
     virtual void card_key(uint64_t key) = 0;
     virtual void card_unkeyed() {}
+    virtual void card_append(AppendKind a) { (void)a; }
 };
 
 }

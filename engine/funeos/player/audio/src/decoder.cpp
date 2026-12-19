@@ -5,6 +5,8 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <vector>
+#include "../../core/crashpath.h"
+#include "../../lib/flacseek.h"
 
 namespace fa {
 
@@ -61,13 +63,69 @@ static bool is_dsd(const uint8_t* h)
     return !memcmp(h, "DSD ", 4) || (!memcmp(h, "FRM8", 4) && !memcmp(h + 12, "DSD ", 4));
 }
 
+static uint32_t le32(const uint8_t* p)
+{
+    return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
+}
+
+static int64_t past_id3(Source* src, uint8_t (&after)[10], bool search)
+{
+    int64_t at = 0, last = -1;
+    for (int k = 0; k < fd::kFlacId3Tags && !memcmp(after, "ID3", 3) && after[3] >= 2 && after[3] <= 4; k++) {
+        last = at;
+        at += int64_t(after[6] & 0x7f) << 21 | int64_t(after[7] & 0x7f) << 14 | int64_t(after[8] & 0x7f) << 7 |
+              (after[9] & 0x7f);
+        at += 10 + ((after[5] & 0x10) ? 10 : 0);
+        if (src->pread(after, sizeof after, at) != int64_t(sizeof after))
+            break;
+    }
+    if (!search || last < 0 || !memcmp(after, "fLaC", 4) || !memcmp(after, "wvpk", 4) ||
+        !memcmp(after, "MAC ", 4) || is_mp3_sync(after))
+        return at;
+    auto get = [src](uint64_t off, void* dst, size_t n) {
+        return src->pread(dst, int64_t(n), int64_t(off)) == int64_t(n);
+    };
+    int64_t to = int64_t(fd::flac_start(get, uint64_t(std::max<int64_t>(0, src->size())), uint64_t(last) + 10,
+                                        uint64_t(at)));
+    uint8_t f[10];
+    if (to != at && src->pread(f, sizeof f, to) == int64_t(sizeof f)) {
+        memcpy(after, f, sizeof after);
+        at = to;
+    }
+    return at;
+}
+
+static bool wavpack_dsd(Source& src, int64_t at)
+{
+    uint8_t b[32];
+    int64_t pos = at;
+    for (int k = 0; k <= 17 && pos - at <= 4 * 1024 * 1024; k++) {
+        if (src.pread(b, sizeof b, pos) != int64_t(sizeof b) || memcmp(b, "wvpk", 4) || le32(b + 4) < 24)
+            return false;
+        if (le32(b + 20))
+            return le32(b + 24) & 0x80000000u;
+        pos += int64_t(le32(b + 4)) + 8;
+    }
+    return false;
+}
+
 static std::unique_ptr<Decoder> open_dsd(FileSource& src, bool dop)
 {
     uint8_t h[16] = {};
-    if (!src.ok() || src.pread(h, sizeof h, 0) != int64_t(sizeof h) || !is_dsd(h))
+    if (!src.ok() || src.pread(h, sizeof h, 0) != int64_t(sizeof h))
         return nullptr;
+    std::unique_ptr<Decoder> d;
+    if (is_dsd(h)) {
+        d = make_dsd(dop);
+    } else {
+        uint8_t after[10];
+        memcpy(after, h, sizeof after);
+        int64_t at = past_id3(&src, after, false);
+        if (memcmp(after, "wvpk", 4) || !wavpack_dsd(src, at))
+            return nullptr;
+        d = make_wavpack(dop, at);
+    }
     std::string err;
-    std::unique_ptr<Decoder> d = make_dsd(dop);
     return d->open(&src, err) ? std::move(d) : nullptr;
 }
 
@@ -75,6 +133,7 @@ bool dop_file(const std::string& path)
 {
     if (stream_claimed(path))
         return false;
+    fd::crash::PathScope at(path.c_str());
     FileSource src(path);
     std::unique_ptr<Decoder> d = open_dsd(src, true);
     return d && (d->format().pad & kDopFlag);
@@ -84,6 +143,7 @@ uint32_t dsd_pcm_file_rate(const std::string& path)
 {
     if (stream_claimed(path))
         return 0;
+    fd::crash::PathScope at(path.c_str());
     FileSource src(path);
     std::unique_ptr<Decoder> d = open_dsd(src, false);
     return d ? d->format().rate : 0;
@@ -100,15 +160,8 @@ static std::unique_ptr<Decoder> make_format(Source* src, std::string& err, bool 
     std::unique_ptr<Decoder> d;
     uint8_t after[10] = {};
     memcpy(after, h, sizeof after);
-    int64_t at = 0;
-    for (int k = 0; k < 4 && !memcmp(after, "ID3", 3) && after[3] >= 2 && after[3] <= 4; k++) {
-        at += int64_t(after[6] & 0x7f) << 21 | int64_t(after[7] & 0x7f) << 14 | int64_t(after[8] & 0x7f) << 7 |
-              (after[9] & 0x7f);
-        at += 10 + ((after[5] & 0x10) ? 10 : 0);
-        if (src->pread(after, sizeof after, at) != int64_t(sizeof after))
-            break;
-    }
     StreamSource* ss = dynamic_cast<StreamSource*>(src);
+    int64_t at = past_id3(src, after, !ss);
     Container c = Container::Flac;
     if (!memcmp(h, "MAC ", 4) || !memcmp(after, "MAC ", 4)) {
         d = make_ape();
@@ -144,6 +197,12 @@ static std::unique_ptr<Decoder> make_format(Source* src, std::string& err, bool 
     } else if (ss && is_adts_sync(h)) {
         d = make_adts();
         c = Container::Adts;
+    } else if (!memcmp(h, "wvpk", 4)) {
+        d = make_wavpack(dop);
+        c = Container::WavPack;
+    } else if (!memcmp(after, "wvpk", 4)) {
+        d = make_wavpack(dop, at);
+        c = Container::WavPack;
     } else if (!memcmp(h, "ID3", 3) || is_mp3_sync(h)) {
         d = make_mp3();
         c = Container::Mp3;
@@ -193,6 +252,18 @@ public:
     }
     bool open(Source*, std::string&) override { return true; }
     const std::string& error() const override { return err_.empty() && in_ ? in_->error() : err_; }
+    bool route(bool pipe) override { return !in_ || in_->route(pipe); }
+    void fade_out() override
+    {
+        if (in_)
+            in_->fade_out();
+    }
+    void fade_back() override
+    {
+        if (in_)
+            in_->fade_back();
+    }
+    double eq_load() const override { return in_ ? in_->eq_load() : 0; }
     int64_t read(void* dst, uint32_t frames) override
     {
         if (!in_)

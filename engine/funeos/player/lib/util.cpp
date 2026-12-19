@@ -1,6 +1,7 @@
 #include "util.h"
 
 #include <cerrno>
+#include <climits>
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
@@ -8,7 +9,8 @@
 #include <set>
 #include <sys/resource.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
+#include <sys/statvfs.h>
+#include <sys/uio.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -17,7 +19,7 @@ namespace fd {
 namespace {
 
 struct CrcTable {
-    uint32_t t[256];
+    uint32_t t[4][256];
 };
 
 constexpr CrcTable make_crc()
@@ -27,12 +29,31 @@ constexpr CrcTable make_crc()
         uint32_t c = i;
         for (int k = 0; k < 8; k++)
             c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-        r.t[i] = c;
+        r.t[0][i] = c;
     }
+    for (int k = 1; k < 4; k++)
+        for (uint32_t i = 0; i < 256; i++)
+            r.t[k][i] = r.t[0][r.t[k - 1][i] & 0xFF] ^ (r.t[k - 1][i] >> 8);
     return r;
 }
 
 constexpr CrcTable kCrc = make_crc();
+
+constexpr uint32_t crc_core(const uint8_t* p, size_t n, uint32_t crc)
+{
+    crc = ~crc;
+    for (; n >= 4; n -= 4, p += 4) {
+        crc ^= uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
+        crc = kCrc.t[3][crc & 0xFF] ^ kCrc.t[2][(crc >> 8) & 0xFF] ^ kCrc.t[1][(crc >> 16) & 0xFF] ^
+              kCrc.t[0][crc >> 24];
+    }
+    for (; n; n--, p++)
+        crc = kCrc.t[0][(crc ^ *p) & 0xFF] ^ (crc >> 8);
+    return ~crc;
+}
+
+constexpr uint8_t kCrcCheck[] = "123456789";
+static_assert(crc_core(kCrcCheck, 9, 0) == 0xCBF43926u, "crc32 check value");
 
 uint64_t fnv(uint64_t h, std::string_view s)
 {
@@ -65,14 +86,7 @@ uint64_t hash64_join(std::string_view a, char sep, std::string_view b)
     return mix(fnv(fnv(fnv(0xcbf29ce484222325ull, a), std::string_view(&sep, 1)), b));
 }
 
-uint32_t crc32(const void* data, size_t n, uint32_t crc)
-{
-    const uint8_t* p = (const uint8_t*)data;
-    crc = ~crc;
-    for (size_t i = 0; i < n; i++)
-        crc = kCrc.t[(crc ^ p[i]) & 0xFF] ^ (crc >> 8);
-    return ~crc;
-}
+uint32_t crc32(const void* data, size_t n, uint32_t crc) { return crc_core((const uint8_t*)data, n, crc); }
 
 uint32_t utf8_next(const char*& s, const char* end)
 {
@@ -178,6 +192,30 @@ bool text_hidden(uint32_t c)
            (c >= 0x2060 && c <= 0x2069) || c == 0xfeff;
 }
 
+int hex_nibble(char c)
+{
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    return c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+}
+
+std::string pct_decode(std::string_view s)
+{
+    std::string out;
+    for (size_t i = 0; i < s.size(); i++) {
+        int h, l;
+        if (s[i] == '%' && i + 2 < s.size() && (h = hex_nibble(s[i + 1])) >= 0 && (l = hex_nibble(s[i + 2])) >= 0) {
+            out += (char)(h * 16 + l);
+            i += 2;
+        } else {
+            out += s[i];
+        }
+    }
+    return out;
+}
+
 std::string trim(std::string_view s)
 {
     size_t a = 0, b = s.size();
@@ -225,9 +263,58 @@ bool fsync_dir(const std::string& dir)
     return ok;
 }
 
-bool write_atomic(const std::string& path, const std::vector<Segment>& segs, const std::string& tmp_path, mode_t mode)
+bool fsync_file(int dir, const std::string& name)
 {
-    std::string tmp = tmp_path.empty() ? path + ".tmp" : tmp_path;
+    int fd = ::openat(dir, name.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
+        int e = errno;
+        fprintf(stderr, "funeos: fsync %s: %s\n", name.c_str(), strerror(e));
+        errno = e;
+        return false;
+    }
+    bool ok = fsync(fd) == 0;
+    int e = errno;
+    if (!ok)
+        fprintf(stderr, "funeos: fsync %s: %s\n", name.c_str(), strerror(e));
+    ::close(fd);
+    errno = e;
+    return ok;
+}
+
+namespace {
+
+bool write_segs(int fd, const std::vector<Segment>& segs)
+{
+    std::vector<iovec> v;
+    v.reserve(segs.size());
+    for (const Segment& g : segs)
+        if (g.n)
+            v.push_back({(void*)g.p, g.n});
+    size_t at = 0;
+    while (at < v.size()) {
+        size_t k = v.size() - at < (size_t)IOV_MAX ? v.size() - at : (size_t)IOV_MAX;
+        ssize_t w = writev(fd, v.data() + at, (int)k);
+        if (w < 0 && errno == EINTR)
+            continue;
+        if (w <= 0)
+            return false;
+        size_t left = (size_t)w;
+        while (at < v.size() && left >= v[at].iov_len) {
+            left -= v[at].iov_len;
+            at++;
+        }
+        if (left) {
+            v[at].iov_base = (char*)v[at].iov_base + left;
+            v[at].iov_len -= left;
+        }
+    }
+    return true;
+}
+
+}
+
+int open_staged(const std::string& tmp, mode_t mode)
+{
     struct stat ls;
     bool own_link = false;
     if (lstat(tmp.c_str(), &ls) == 0) {
@@ -237,41 +324,118 @@ bool write_atomic(const std::string& path, const std::vector<Segment>& segs, con
     }
     int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | (own_link ? 0 : O_NOFOLLOW) | O_CLOEXEC, mode);
     if (fd < 0)
-        return false;
+        return -1;
     struct stat fs;
     if (fstat(fd, &fs) != 0 || (!own_link && (fs.st_uid != geteuid() || (S_ISREG(fs.st_mode) && fs.st_nlink != 1))) ||
         (S_ISREG(fs.st_mode) && ftruncate(fd, 0) != 0)) {
         ::close(fd);
-        return false;
+        return -1;
     }
-    bool ok = mode == 0644 || fchmod(fd, mode) == 0;
-    for (const Segment& g : segs) {
-        const char* p = (const char*)g.p;
-        size_t left = g.n;
-        while (ok && left > 0) {
-            ssize_t w = write(fd, p, left);
-            if (w < 0 && errno == EINTR)
-                continue;
-            if (w <= 0) {
-                ok = false;
-                break;
-            }
-            p += w;
-            left -= (size_t)w;
-        }
+    if (mode != 0644 && fchmod(fd, mode) != 0) {
+        int e = errno;
+        ::close(fd);
+        if (unlink(tmp.c_str()) == 0)
+            fsync_dir(dir_of(tmp));
+        errno = e;
+        return -1;
     }
-    ok = ok && fsync(fd) == 0;
-    ok = ::close(fd) == 0 && ok;
-    if (!ok || rename(tmp.c_str(), path.c_str()) != 0) {
-        unlink(tmp.c_str());
-        return false;
-    }
-    return fsync_dir(dir_of(path));
+    return fd;
 }
 
-bool write_atomic(const std::string& path, const void* data, size_t n, const std::string& tmp_path, mode_t mode)
+bool write_staged(const std::string& tmp, const std::vector<Segment>& segs, mode_t mode, WriteForm form)
 {
-    return write_atomic(path, std::vector<Segment>{{data, n}}, tmp_path, mode);
+    int fd = open_staged(tmp, mode);
+    if (fd < 0)
+        return false;
+    bool ok = write_segs(fd, segs) && (form == WriteForm::Fresh || fsync(fd) == 0);
+    ok = ::close(fd) == 0 && ok;
+    if (!ok) {
+        int e = errno;
+        if (unlink(tmp.c_str()) == 0)
+            fsync_dir(dir_of(tmp));
+        errno = e;
+    }
+    return ok;
+}
+
+bool write_atomic(const std::string& path, const std::vector<Segment>& segs, const std::string& tmp_path, mode_t mode,
+                  WriteForm form, bool* landed)
+{
+    if (landed)
+        *landed = false;
+    bool fresh = form == WriteForm::Fresh;
+    std::string tmp = tmp_path.empty() ? path + ".tmp" : tmp_path;
+    if (!write_staged(tmp, segs, mode, form))
+        return false;
+    bool had = fresh && unlink(path.c_str()) == 0;
+    if ((fresh && !had && errno != ENOENT) || rename(tmp.c_str(), path.c_str()) != 0) {
+        int e = errno;
+        if (had)
+            fsync_dir(dir_of(path));
+        if (unlink(tmp.c_str()) == 0)
+            fsync_dir(dir_of(tmp));
+        errno = e;
+        return false;
+    }
+    if (landed)
+        *landed = true;
+    bool synced = form != WriteForm::Synced || fsync_file(AT_FDCWD, path);
+    int e = errno;
+    bool dir_ok = (fresh && !had) || fsync_dir(dir_of(path));
+    if (!synced)
+        errno = e;
+    return synced && dir_ok;
+}
+
+bool write_atomic(const std::string& path, const void* data, size_t n, const std::string& tmp_path, mode_t mode,
+                  WriteForm form, bool* landed)
+{
+    return write_atomic(path, std::vector<Segment>{{data, n}}, tmp_path, mode, form, landed);
+}
+
+size_t rename_in(const std::string& dir, const std::vector<std::pair<std::string, std::string>>& names, bool& synced)
+{
+    size_t n = 0;
+    while (n < names.size() &&
+           rename((dir + "/" + names[n].first).c_str(), (dir + "/" + names[n].second).c_str()) == 0)
+        n++;
+    int e = errno;
+    synced = !n || fsync_dir(dir);
+    if (n < names.size())
+        errno = e;
+    return n;
+}
+
+bool fs_free(const std::string& dir, uint64_t& bytes)
+{
+    struct statvfs v;
+    if (statvfs(dir.c_str(), &v) != 0)
+        return false;
+    bytes = (uint64_t)v.f_bavail * v.f_frsize;
+    return true;
+}
+
+bool urandom_read(void* out, size_t n)
+{
+    int fd = ::open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    size_t got = 0;
+    while (got < n) {
+        ssize_t r = read(fd, (char*)out + got, n - got);
+        if (r < 0 && errno == EINTR)
+            continue;
+        if (r <= 0) {
+            if (r == 0)
+                errno = EIO;
+            break;
+        }
+        got += (size_t)r;
+    }
+    int e = errno;
+    ::close(fd);
+    errno = e;
+    return got == n;
 }
 
 bool fail_record(const std::string& path, const char* area, const std::string& what)
@@ -379,6 +543,32 @@ std::string read_small(const std::string& path)
     return s;
 }
 
+int renameat_noreplace(int from_dir, const char* from, int to_dir, const char* to)
+{
+    return plat::rename_noreplace(from_dir, from, to_dir, to) == 0 ? 0 : -1;
+}
+
+std::string lock_pid(int dirfd, const std::string& path)
+{
+    int d = ::openat(dirfd, path.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (d < 0)
+        return "";
+    struct stat st;
+    std::string out;
+    if (fstat(d, &st) == 0 && st.st_uid == 0) {
+        int f = ::openat(d, "pid", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+        if (f >= 0) {
+            char buf[24];
+            ssize_t n = fstat(f, &st) == 0 && S_ISREG(st.st_mode) ? read(f, buf, sizeof buf) : -1;
+            if (n > 0)
+                out = trim(std::string(buf, (size_t)n));
+            ::close(f);
+        }
+    }
+    ::close(d);
+    return out;
+}
+
 std::string read_mark(const std::string& path)
 {
     struct stat st;
@@ -432,16 +622,17 @@ bool mkdirs(const std::string& path, mode_t mode)
     return mkdir(path.c_str(), mode) == 0 || errno == EEXIST;
 }
 
-pid_t self_tid() { return (pid_t)syscall(SYS_gettid); }
+pid_t self_tid() { return plat::self_tid(); }
 
 void lower_priority(int nice_value, bool io_idle)
 {
     pid_t tid = self_tid();
-    setpriority(PRIO_PROCESS, (id_t)tid, nice_value);
+    plat::set_nice(tid, nice_value);
     if (io_idle)
-        syscall(SYS_ioprio_set, 1, (int)tid, 3 << 13);
+        plat::set_io_idle(tid);
 }
 
+#ifdef FD_PROCFS
 namespace {
 
 bool status_kbs(const std::string& proc, long& anon, long& swap)
@@ -502,5 +693,8 @@ long anon_swap_kb(const std::string& proc)
         anon = statm_kb(proc);
     return anon < 0 ? -1 : anon + (swap > 0 ? swap : 0);
 }
+#else
+long anon_kb(const std::string&) { return plat::self_anon_kb(); }
+#endif
 
 }

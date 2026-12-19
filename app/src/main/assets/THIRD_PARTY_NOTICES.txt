@@ -3,28 +3,29 @@ funePLAY third party notices
 funePLAY, funeKIT (kit/) and the funeOS engine code (engine/funeos/) are GPL-3.0-or-later, in LICENSE. The APK also
 carries the parts below. Their source is the funePLAY repository at the release tag, with the kit/ submodule.
 
-libusb 1.0.30                                   LGPL-2.1-or-later
-libogg 1.3.5                                    BSD-3-Clause
-Tremor 820fb323, patched                        BSD-3-Clause
-Opus 1.5.2                                      BSD-3-Clause
-opusfile 0.12                                   BSD-3-Clause
-Monkey's Audio SDK 13.46                        BSD-3-Clause
-ALAC c38887c5, patched                          Apache-2.0
-bs2b crossfeed 3.1.0, ported                    MIT
-dr_flac, dr_wav, dr_mp3 (dr_libs dfe83776)      Unlicense or MIT-0
-AndroidX, Jetpack Compose, Media3               Apache-2.0
-Kotlin standard library 2.4.10                  Apache-2.0, kotlin.time BSD-3-Clause
-Hipparchus 4.1 (hipparchus-core)                Apache-2.0, MersenneTwister BSD-3-Clause
-Apache Commons RNG Client API 1.7               Apache-2.0
-kotlinx.coroutines 1.11.0                       Apache-2.0
-kotlinx.serialization 1.7.3                     Apache-2.0
-Guava 33.3.1-android                            Apache-2.0
-JetBrains annotations 23.0.0                    Apache-2.0
-JSpecify 1.0.0                                  Apache-2.0
-Selawik 1.01                                    OFL-1.1
-NanumGothic Bold 3.020                          OFL-1.1
-Noto Serif JP 2.003, subset                     OFL-1.1
-Noto Sans S Chinese DemiLight 1.000             Apache-2.0
+libusb 1.0.30                                                   LGPL-2.1-or-later
+libogg 1.3.5                                                    BSD-3-Clause
+Tremor 820fb323, patched                                        BSD-3-Clause
+Opus 1.5.2                                                      BSD-3-Clause
+opusfile 0.12                                                   BSD-3-Clause
+Monkey's Audio SDK 13.46                                        BSD-3-Clause
+WavPack 5.9.0                                                   BSD-3-Clause
+ALAC c38887c5, patched                                          Apache-2.0
+bs2b crossfeed 3.1.0, ported                                    MIT
+dr_flac, dr_wav, dr_mp3 (dr_libs dfe83776), dr_flac patched     Unlicense or MIT-0
+AndroidX, Jetpack Compose, Media3                               Apache-2.0
+Kotlin standard library 2.4.10                                  Apache-2.0, kotlin.time BSD-3-Clause
+Hipparchus 4.1 (hipparchus-core)                                Apache-2.0, MersenneTwister BSD-3-Clause
+Apache Commons RNG Client API 1.7                               Apache-2.0
+kotlinx.coroutines 1.11.0                                       Apache-2.0
+kotlinx.serialization 1.7.3                                     Apache-2.0
+Guava 33.3.1-android                                            Apache-2.0
+JetBrains annotations 23.0.0                                    Apache-2.0
+JSpecify 1.0.0                                                  Apache-2.0
+Selawik 1.01                                                    OFL-1.1
+NanumGothic Bold 3.020                                          OFL-1.1
+Noto Serif JP 2.003, subset                                     OFL-1.1
+Noto Sans S Chinese DemiLight 1.000                             Apache-2.0
 
 ================================================================================
 libusb 1.0.30
@@ -679,6 +680,41 @@ Redistribution and use in source and binary forms, with or without modification,
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================================
+WavPack 5.9.0
+
+engine/third_party/wavpack-5.9.0, built into lib/*/libfuneplayer.so: the eleven decoder sources its SOURCES file
+lists, src/wavpack_local.h, src/wavpack_version.h, include/wavpack.h and COPYING.
+
+Copyright (c) 1998 - 2013 Conifer Software
+Copyright (c) 1998 - 2026 David Bryant
+
+                  Copyright (c) 1998 - 2025 David Bryant
+                          All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+    * Redistributions of source code must retain the above copyright notice,
+      this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above copyright notice,
+      this list of conditions and the following disclaimer in the
+      documentation and/or other materials provided with the distribution.
+    * Neither the name of the copyright holder nor the names of its
+      contributors may be used to endorse or promote products derived from
+      this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+================================================================================
 ALAC c38887c5
 
 engine/third_party/alac-c38887c5c5e64a4b31108733bd79ca9b2496d987, built into lib/*/libfuneplayer.so.
@@ -720,7 +756,8 @@ dr_libs dfe83776
 
 dr_flac, dr_wav and dr_mp3, Copyright 2023 David Reid, under the Unlicense (public domain) or MIT No Attribution, as
 the end of each header in engine/third_party/dr_libs-dfe8377631000664666519fdb83da193fd8037f4 says. dr_mp3 is based
-on minimp3, dedicated to the public domain under CC0 1.0.
+on minimp3, dedicated to the public domain under CC0 1.0. dr_flac.h is patched by
+engine/funeos/player/audio/patches/dr_flac-speed.patch.
 
 ================================================================================
 Kotlin standard library: kotlin.time

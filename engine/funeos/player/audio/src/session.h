@@ -87,7 +87,7 @@ private:
     void follow_stop(uint32_t slot);
     void guard();
     bool run_stops(uint32_t run, uint32_t key);
-    bool live_held() const { return yielded_ || eng_->live_owner() != 0; }
+    bool live_held() const { return yielded_ || eng_->sole_owner() != 0; }
     QueueEntry entry(uint32_t row, int64_t prev = -1) const
     {
         if (resolve_)

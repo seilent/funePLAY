@@ -17,6 +17,9 @@ constexpr int32_t kUnityGain = 1 << kCoefFrac;
 
 enum class BandType : uint8_t { Off, Peak, LowShelf, HighShelf, MatchedPeak };
 
+enum class EqOut : uint8_t { Dac, Pipe };
+constexpr int kEqOuts = 2;
+
 struct EqBand {
     BandType type = BandType::Off;
     double freq = 1000;
@@ -128,7 +131,8 @@ struct EqSet {
 
 EqSet* build_eq_set(const EqProfile* profile, const EqProfile* correction = nullptr);
 const EqRateRow* eq_row(const EqSet* set, uint32_t rate, bool correction = false);
-int eq_budget(bool pipe, uint32_t rate, int dsd);
+double eq_fixed(bool pipe, uint32_t rate, int dsd);
+int eq_budget(bool pipe, uint32_t rate, int dsd, double load);
 int32_t db_to_q(double db);
 
 constexpr int kEqCapDsdShift = 28;
@@ -151,7 +155,8 @@ inline int32_t clamp_sig(int64_t v)
 }
 
 void eq_reset(EqState& st);
-void eq_run(const EqRateRow& row, EqState& st, int32_t* buf, uint32_t frames, uint32_t channels);
+void eq_run(const EqRateRow& row, EqState& st, int32_t* buf, uint32_t frames, uint32_t channels,
+            int32_t pre = kUnityGain);
 void gain_run(int32_t gain_q, int32_t* buf, uint32_t samples);
 void gain_ramp(int32_t from_q, int32_t to_q, int32_t* buf, uint32_t frames, uint32_t channels);
 

@@ -26,6 +26,16 @@ public:
     static bool fits(uint32_t in_rate, uint32_t out_rate, uint32_t coef_cap);
     bool setup(uint32_t in_rate, uint32_t out_rate);
     bool setup_servo(uint32_t rate);
+    bool servo_at(uint32_t rate)
+    {
+        if (!active_ || !servo_)
+            return false;
+        in_rate_ = out_rate_ = rate;
+        set_drift(0);
+        reset();
+        return true;
+    }
+    bool steps(uint32_t& out, uint32_t& in) const;
     void set_drift(int32_t ppb);
     void reset();
     uint32_t run(const int32_t* in, uint32_t frames, int32_t* out, uint32_t cap, uint32_t* used = nullptr);
@@ -33,6 +43,8 @@ public:
     void cut(uint32_t frames);
     int32_t* window(uint32_t& room);
     uint32_t commit(uint32_t frames, int32_t* out, uint32_t cap);
+    uint32_t preview(uint32_t frames, int32_t* out, uint32_t cap);
+    uint32_t held_peak() const;
 
     bool active() const { return active_; }
     bool servo() const { return servo_; }
@@ -46,6 +58,7 @@ public:
     int32_t drift() const { return drift_; }
     const int32_t* coef() const { return coef_; }
     size_t coef_bytes() const { return size_t(cap_) * sizeof(int32_t); }
+    uint32_t cap() const { return cap_; }
     const int32_t* buf() const { return buf_; }
     size_t buf_bytes() const { return size_t(kRsBufFrames) * 2 * sizeof(int32_t); }
 
@@ -53,6 +66,7 @@ private:
     void design(uint32_t phases, uint32_t taps, uint32_t rows, double fc);
     void compact();
     uint32_t produce(int32_t* out, uint32_t cap, uint32_t end);
+    uint32_t produce_half(int32_t* out, uint32_t cap, uint32_t end);
 
     int32_t* coef_ = nullptr;
     int32_t* buf_ = nullptr;

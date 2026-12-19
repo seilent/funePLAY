@@ -601,7 +601,7 @@ const EqRateRow* eq_row(const EqSet* set, uint32_t rate, bool correction)
     return nullptr;
 }
 
-int eq_budget(bool pipe, uint32_t rate, int dsd)
+double eq_fixed(bool pipe, uint32_t rate, int dsd)
 {
     const fd::board::EqCost& c = fd::board::kEqCost;
     const double at[5] = {44100, 96000, 192000, 352800, 384000};
@@ -614,8 +614,13 @@ int eq_budget(bool pipe, uint32_t rate, int dsd)
         return v[4] * rate / at[4];
     };
     double dec = dsd ? c.dsd[std::min(dsd, 4) - 1] * rate / kDsdOut441 : c.pcm * rate / 1000;
-    double fixed = dec + curve(c.out) + (pipe ? curve(c.pipe) + c.ldac : 0);
-    double room = c.budget - fixed;
+    return dec + curve(c.out) + (pipe ? curve(c.pipe) + c.ldac : 0);
+}
+
+int eq_budget(bool pipe, uint32_t rate, int dsd, double load)
+{
+    const fd::board::EqCost& c = fd::board::kEqCost;
+    double room = c.budget - eq_fixed(pipe, rate, dsd) - load;
     if (room <= 0)
         return 0;
     return std::min(kEqSetBands, int(room / (c.band * rate / 1000)));
@@ -688,8 +693,183 @@ __attribute__((noinline)) static void delta_run(const BiquadQ& q, int32_t* st, i
     st[4] = int32_t(err);
 }
 
-void eq_run(const EqRateRow& row, EqState& st, int32_t* buf, uint32_t frames, uint32_t channels)
+template <int F, bool P>
+__attribute__((noinline)) static void direct_run(const BiquadQ& q, int32_t* sl, int32_t* sr, int32_t* p, uint32_t frames,
+                                                 int32_t pre)
 {
+    constexpr uint32_t mask = (uint32_t(1) << F) - 1;
+    const int32_t b0 = q.k[0], b1 = q.k[1], b2 = q.k[2], a1 = q.k[3], a2 = q.k[4];
+    int32_t lx1 = sl[0], lx2 = sl[1], ly1 = sl[2], ly2 = sl[3];
+    int32_t rx1 = sr[0], rx2 = sr[1], ry1 = sr[2], ry2 = sr[3];
+    uint32_t lerr = uint32_t(sl[4]), rerr = uint32_t(sr[4]);
+    for (uint32_t i = 0; i < frames; i++, p += 2) {
+        int32_t xl = p[0], xr = p[1];
+        if (P) {
+            xl = clamp_sig((int64_t(xl) * pre) >> kCoefFrac);
+            xr = clamp_sig((int64_t(xr) * pre) >> kCoefFrac);
+        }
+        int64_t tl = lerr;
+        tl += int64_t(b0) * xl;
+        tl += int64_t(b1) * lx1;
+        tl += int64_t(b2) * lx2;
+        tl -= int64_t(a1) * ly1;
+        tl -= int64_t(a2) * ly2;
+        int64_t tr = rerr;
+        tr += int64_t(b0) * xr;
+        tr += int64_t(b1) * rx1;
+        tr += int64_t(b2) * rx2;
+        tr -= int64_t(a1) * ry1;
+        tr -= int64_t(a2) * ry2;
+        lerr = uint32_t(tl) & mask;
+        rerr = uint32_t(tr) & mask;
+        lx2 = lx1;
+        lx1 = xl;
+        ly2 = ly1;
+        ly1 = clamp_sig(tl >> F);
+        rx2 = rx1;
+        rx1 = xr;
+        ry2 = ry1;
+        ry1 = clamp_sig(tr >> F);
+        p[0] = ly1;
+        p[1] = ry1;
+    }
+    sl[0] = lx1;
+    sl[1] = lx2;
+    sl[2] = ly1;
+    sl[3] = ly2;
+    sl[4] = int32_t(lerr);
+    sr[0] = rx1;
+    sr[1] = rx2;
+    sr[2] = ry1;
+    sr[3] = ry2;
+    sr[4] = int32_t(rerr);
+}
+
+template <int S, bool P>
+__attribute__((noinline)) static void delta_run(const BiquadQ& q, int32_t* sl, int32_t* sr, int32_t* p, uint32_t frames,
+                                                int32_t pre)
+{
+    constexpr int F = S < 0 ? kCoefFrac + S : kCoefFrac;
+    constexpr int R = S < 0 ? 0 : S;
+    constexpr int L = S < 0 ? -S : 0;
+    constexpr uint32_t mask = (uint32_t(1) << F) - 1;
+    const int32_t b0 = q.k[0], c1 = q.k[1], c0 = q.k[2], d1 = q.k[3], d0 = q.k[4];
+    int32_t lx1 = sl[0], lx2 = sl[1], ly1 = sl[2], ly2 = sl[3];
+    int32_t rx1 = sr[0], rx2 = sr[1], ry1 = sr[2], ry2 = sr[3];
+    uint32_t lerr = uint32_t(sl[4]), rerr = uint32_t(sr[4]);
+    for (uint32_t i = 0; i < frames; i++, p += 2) {
+        int32_t xl = p[0], xr = p[1];
+        if (P) {
+            xl = clamp_sig((int64_t(xl) * pre) >> kCoefFrac);
+            xr = clamp_sig((int64_t(xr) * pre) >> kCoefFrac);
+        }
+        int64_t al = int64_t(c1) * (lx1 - lx2);
+        al += int64_t(c0) * lx2;
+        al -= int64_t(d1) * (ly1 - ly2);
+        al -= int64_t(d0) * ly2;
+        int64_t ml = int64_t(b0) * (xl - 2 * lx1 + lx2);
+        int64_t tl = (S < 0 ? (ml >> L) + al : ml + (al >> R)) + lerr;
+        int64_t ar = int64_t(c1) * (rx1 - rx2);
+        ar += int64_t(c0) * rx2;
+        ar -= int64_t(d1) * (ry1 - ry2);
+        ar -= int64_t(d0) * ry2;
+        int64_t mr = int64_t(b0) * (xr - 2 * rx1 + rx2);
+        int64_t tr = (S < 0 ? (mr >> L) + ar : mr + (ar >> R)) + rerr;
+        lerr = uint32_t(tl) & mask;
+        rerr = uint32_t(tr) & mask;
+        int32_t lbase = 2 * ly1 - ly2;
+        int32_t rbase = 2 * ry1 - ry2;
+        lx2 = lx1;
+        lx1 = xl;
+        ly2 = ly1;
+        ly1 = clamp_sig((tl >> F) + lbase);
+        rx2 = rx1;
+        rx1 = xr;
+        ry2 = ry1;
+        ry1 = clamp_sig((tr >> F) + rbase);
+        p[0] = ly1;
+        p[1] = ry1;
+    }
+    sl[0] = lx1;
+    sl[1] = lx2;
+    sl[2] = ly1;
+    sl[3] = ly2;
+    sl[4] = int32_t(lerr);
+    sr[0] = rx1;
+    sr[1] = rx2;
+    sr[2] = ry1;
+    sr[3] = ry2;
+    sr[4] = int32_t(rerr);
+}
+
+void eq_run(const EqRateRow& row, EqState& st, int32_t* buf, uint32_t frames, uint32_t channels, int32_t pre)
+{
+    if (channels == 2 && row.count) {
+        for (uint32_t b = 0; b < row.count; b++) {
+            const BiquadQ& q = row.bq[b];
+            int32_t* l = st.s[q.slot][0];
+            int32_t* r = st.s[q.slot][1];
+            bool g = !b && pre != kUnityGain;
+            if (!q.delta) {
+                if (q.shift == kCoefFrac && g)
+                    direct_run<kCoefFrac, true>(q, l, r, buf, frames, pre);
+                else if (q.shift == kCoefFrac)
+                    direct_run<kCoefFrac, false>(q, l, r, buf, frames, pre);
+                else if (g)
+                    direct_run<kCoefFrac - 1, true>(q, l, r, buf, frames, pre);
+                else
+                    direct_run<kCoefFrac - 1, false>(q, l, r, buf, frames, pre);
+                continue;
+            }
+            switch (q.shift) {
+            case 16:
+                if (g)
+                    delta_run<16, true>(q, l, r, buf, frames, pre);
+                else
+                    delta_run<16, false>(q, l, r, buf, frames, pre);
+                break;
+            case 12:
+                if (g)
+                    delta_run<12, true>(q, l, r, buf, frames, pre);
+                else
+                    delta_run<12, false>(q, l, r, buf, frames, pre);
+                break;
+            case 8:
+                if (g)
+                    delta_run<8, true>(q, l, r, buf, frames, pre);
+                else
+                    delta_run<8, false>(q, l, r, buf, frames, pre);
+                break;
+            case 4:
+                if (g)
+                    delta_run<4, true>(q, l, r, buf, frames, pre);
+                else
+                    delta_run<4, false>(q, l, r, buf, frames, pre);
+                break;
+            case 0:
+                if (g)
+                    delta_run<0, true>(q, l, r, buf, frames, pre);
+                else
+                    delta_run<0, false>(q, l, r, buf, frames, pre);
+                break;
+            case -1:
+                if (g)
+                    delta_run<-1, true>(q, l, r, buf, frames, pre);
+                else
+                    delta_run<-1, false>(q, l, r, buf, frames, pre);
+                break;
+            default:
+                if (g)
+                    delta_run<-2, true>(q, l, r, buf, frames, pre);
+                else
+                    delta_run<-2, false>(q, l, r, buf, frames, pre);
+                break;
+            }
+        }
+        return;
+    }
+    if (pre != kUnityGain)
+        gain_run(pre, buf, frames * channels);
     for (uint32_t b = 0; b < row.count; b++) {
         const BiquadQ& q = row.bq[b];
         for (uint32_t ch = 0; ch < channels; ch++) {

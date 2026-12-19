@@ -27,6 +27,7 @@ constexpr char kPinsMagic[8] = {'F', 'D', 'P', 'I', 'N', 'S', '1', 0};
 constexpr char kLyrOffMagic[8] = {'F', 'D', 'L', 'Y', 'O', 'F', '1', 0};
 constexpr char kBooksMagic[8] = {'F', 'D', 'B', 'O', 'O', 'K', 'S', 0};
 constexpr uint32_t kBooksVersion = 1;
+constexpr char kHomeMagic[8] = {'F', 'D', 'H', 'O', 'M', 'E', '1', 0};
 constexpr int kBackupFormat = 1;
 constexpr int kDataTableVersion = 1;
 constexpr uint64_t kArtBadMagic = 0x31444142454e5546ull;
@@ -58,17 +59,18 @@ constexpr char kWebTokensMagic[] = "fwt2";
 constexpr char kWebLoginMagic[] = "fwl1";
 constexpr char kWebSlotMagic[] = "FWTRASH1";
 constexpr char kWebInfMagic[] = "FWPART01";
-constexpr uint32_t kPlslotIface = 3;
+constexpr uint32_t kPlslotIface = 4;
 constexpr char kPlslotWords[] = "ok unsigned signature key board size older file firmware pin trust dev space changed "
                                 "busy";
 constexpr char kRemoveWhys[] = "user rescue flash";
 constexpr char kHandoffQuiet[] = "quiet";
+constexpr char kHandoffBack[] = "back";
 constexpr uint32_t kCardfwIface = 1;
 constexpr uint32_t kDatafwIface = 1;
 constexpr uint32_t kFwsigIface = 1;
-constexpr uint32_t kFatckIface = 1;
+constexpr uint32_t kFatckIface = 4;
 constexpr uint32_t kLauncherIface = 3;
-constexpr uint32_t kHandoffIface = 2;
+constexpr uint32_t kHandoffIface = 3;
 constexpr uint64_t kPlayerGrowth = 2u << 20;
 constexpr uint64_t kStageReserve = 2u << 20;
 
@@ -113,6 +115,7 @@ constexpr IfaceRow kIfaces[] = {
     FD_IFACE(kLyrOffMagic),
     FD_IFACE(kBooksMagic),
     FD_IFACE(kBooksVersion),
+    FD_IFACE(kHomeMagic),
     FD_IFACE(kBackupFormat),
     FD_IFACE(kDataTableVersion),
     FD_IFACE(kArtBadMagic),
@@ -148,6 +151,7 @@ constexpr IfaceRow kIfaces[] = {
     FD_IFACE(kPlslotWords),
     FD_IFACE(kRemoveWhys),
     FD_IFACE(kHandoffQuiet),
+    FD_IFACE(kHandoffBack),
     FD_IFACE(kCardfwIface),
     FD_IFACE(kDatafwIface),
     FD_IFACE(kFwsigIface),

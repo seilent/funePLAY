@@ -12,7 +12,7 @@ namespace fd {
 
 namespace {
 
-std::atomic<bool> g_on{false};
+std::atomic<bool> g_on{false}, g_frames{false};
 
 }
 
@@ -29,6 +29,10 @@ void log_info(const char* fmt, ...)
 void log_info_set(bool on) { g_on = on; }
 
 bool log_info_on() { return g_on.load(); }
+
+void log_frames_set(bool on) { g_frames = on; }
+
+bool log_frames_on() { return g_frames.load(); }
 
 bool log_rotate(size_t cap)
 {

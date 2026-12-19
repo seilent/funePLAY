@@ -400,15 +400,19 @@ int sheet_target(const std::vector<const TreeEnt*>& files, const Sheet& sh)
     return i;
 }
 
-uint64_t new_stamp()
+bool new_stamp(uint64_t& stamp)
 {
+    uint64_t r;
+    if (!urandom_read(&r, sizeof r))
+        return false;
     timespec t;
     clock_gettime(CLOCK_REALTIME, &t);
     timespec m;
     clock_gettime(CLOCK_MONOTONIC, &m);
     std::string s = std::to_string(t.tv_sec) + ":" + std::to_string(t.tv_nsec) + ":" + std::to_string(m.tv_nsec) +
                     ":" + std::to_string(getpid());
-    return hash64(s) | 1;
+    stamp = hash64(s, r) | 1;
+    return true;
 }
 
 void read_lines(const std::string& path, std::vector<std::string>& out)
@@ -543,7 +547,7 @@ struct StageSpan {
 };
 
 struct Stages {
-    StageSpan load, walk, list, file, group, assign, splits, write, sum;
+    StageSpan load, walk, list, file, group, assign, splits, write, lib, commit, remap, sum;
 };
 
 int64_t stage_ns(clockid_t c)
@@ -580,16 +584,18 @@ private:
 
 void log_stages(const Stages& s)
 {
-    const StageSpan* v[] = {&s.load, &s.walk, &s.list, &s.file, &s.group, &s.assign, &s.splits, &s.write, &s.sum};
-    long long u[18];
-    for (int i = 0; i < 9; i++) {
+    const StageSpan* v[] = {&s.load,   &s.walk,  &s.list, &s.file,   &s.group, &s.assign,
+                            &s.splits, &s.write, &s.lib,  &s.commit, &s.remap, &s.sum};
+    long long u[24];
+    for (int i = 0; i < 12; i++) {
         u[2 * i] = (long long)(v[i]->cpu / 1000);
         u[2 * i + 1] = (long long)(v[i]->wall / 1000);
     }
     log_info("funeos: scan stages load %lld/%lld walk %lld/%lld list %lld/%lld file %lld/%lld group %lld/%lld assign "
-             "%lld/%lld splits %lld/%lld write %lld/%lld sum %lld/%lld us\n",
+             "%lld/%lld splits %lld/%lld write %lld/%lld lib %lld/%lld commit %lld/%lld remap %lld/%lld sum %lld/%lld "
+             "us\n",
              u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7], u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15],
-             u[16], u[17]);
+             u[16], u[17], u[18], u[19], u[20], u[21], u[22], u[23]);
 }
 
 struct Put {
@@ -690,6 +696,7 @@ private:
     void read_splits();
     void list_splits();
     void write_splits(Persist* persist);
+    void move_rule(const Snapshot& next, std::vector<uint32_t>& new_of);
     void album_moves(const Snapshot& next, const std::vector<uint32_t>& new_of);
     void id_moves(const Snapshot& next, const std::vector<uint32_t>& new_of);
     uint32_t album_of(uint32_t title, uint32_t artist, uint32_t scope);
@@ -698,6 +705,7 @@ private:
     uint32_t shown_name(uint32_t row) const;
     void artist_rows();
     bool fills_artist(uint32_t j) const;
+    bool flac_reread(uint32_t j, Format fmt, const char* name) const;
     LibParts serialize();
     void sample();
     bool unchanged() const;
@@ -732,7 +740,7 @@ private:
     OldTable oldt_;
     uint32_t old_at_ = 0;
     IdSet ids_;
-    bool ids_ready_ = false, write_failed_ = false, writing_ = false, ours_ = false;
+    bool ids_ready_ = false, old_table_ = false, write_failed_ = false, writing_ = false, ours_ = false;
     dev_t dev0_ = 0;
     std::string paths_path_;
     PathsWriter paths_;
@@ -791,6 +799,7 @@ bool Scan::load_old()
         return false;
     }
     oldt_.build();
+    old_table_ = true;
     return true;
 }
 
@@ -917,6 +926,19 @@ bool Scan::fills_artist(uint32_t j) const
     return aa != kUnknownArtist && aa != kVariousArtists;
 }
 
+bool Scan::flac_reread(uint32_t j, Format fmt, const char* name) const
+{
+    if (!rules_moved_ || fmt != Format::Flac)
+        return false;
+    const LibTrack& ot = old_->track(j);
+    if (track_sub(ot))
+        return false;
+    if (ot.codec != (uint8_t)Codec::Flac || !ot.dur_ms)
+        return true;
+    return (ot.flags & kNoAlbumTag) && strcmp(old_->str(ot.artist), kUnknownArtist) == 0 &&
+           stem(name) == old_->str(ot.title);
+}
+
 bool Scan::add(Put& p, LibTrack& t, uint32_t old_track, bool reuse, uint32_t album_title, uint32_t album_artist_off,
                const std::vector<std::string>& artist_names)
 {
@@ -927,7 +949,7 @@ bool Scan::add(Put& p, LibTrack& t, uint32_t old_track, bool reuse, uint32_t alb
     } else {
         if (!ids_ready_) {
             ids_ready_ = true;
-            for (uint32_t i = 0; old_ && i < old_->tracks(); i++)
+            for (uint32_t i = 0; old_ && old_table_ && i < old_->tracks(); i++)
                 ids_.insert(old_->track(i).id & o_.id_mask);
         }
         std::string name_key = track_key(p.rel, track_sub(t));
@@ -1036,7 +1058,7 @@ bool Scan::file(const std::string& rel, const char* name, int64_t mtime, int64_t
     bool kept = old_version == 9 || old_version == kLibVersion;
     const OldRec* old = kept && !fresh ? oldt_.find(key, key2, -1) : nullptr;
     if (old && old->stamp == ((uint32_t)mtime ^ cue_stamp(p.cue_mtime, p.cue_size)) && old->size == (uint32_t)size &&
-        !fills_artist(old->track))
+        !fills_artist(old->track) && !flac_reread(old->track, fmt, name))
         return reuse(p, old->track, st_.reused);
 
     Tags tags;
@@ -1685,6 +1707,9 @@ void Scan::eq_file(const std::string& rel, const std::string& name, int kind)
 
 bool Scan::walk()
 {
+    st_.side_lrc = !use_cap_;
+    st_.lrc_all = use_cap_ && !o_.partial;
+    st_.lrc_dirs = use_cap_ && o_.partial ? touched_ : std::vector<std::string>();
     std::vector<std::pair<std::string, uint32_t>> stack{{"", kNone}};
     std::vector<TreeEnt> ents;
     std::vector<const TreeEnt*> files, cues;
@@ -1725,6 +1750,7 @@ bool Scan::walk()
             continue;
         }
         st_.dirs++;
+        st_.walked.push_back(rel);
         for (const TreeEnt& t : ents) {
             if (t.res.cls == TreeErr::Ok)
                 continue;
@@ -1757,9 +1783,12 @@ bool Scan::walk()
                     art.mtime = t.mtime;
                     art.size = t.size;
                 }
+                bool cue = n.size() > 4 && strcasecmp(n.c_str() + n.size() - 4, ".cue") == 0;
+                if (cue || (n.size() > 4 && strcasecmp(n.c_str() + n.size() - 4, ".lrc") == 0))
+                    st_.side.push_back({rel.empty() ? n : rel + "/" + n, t.size, t.mtime});
                 if (format_of(n.c_str()) != Format::None)
                     files.push_back(&t);
-                else if (n.size() > 4 && strcasecmp(n.c_str() + n.size() - 4, ".cue") == 0)
+                else if (cue)
                     cues.push_back(&t);
                 else if (is_playlist(n.c_str()))
                     st_.playlists.push_back(rel.empty() ? n : rel + "/" + n);
@@ -2062,6 +2091,83 @@ bool Scan::unchanged() const
     return true;
 }
 
+void Scan::move_rule(const Snapshot& next, std::vector<uint32_t>& new_of)
+{
+    if (!old_ || new_of.size() != old_->tracks())
+        return;
+    struct File {
+        std::string path;
+        int64_t size = 0, mtime = 0;
+        std::vector<uint32_t> tracks;
+        bool paired = false;
+    };
+    auto group = [](const Snapshot& s, const std::vector<uint32_t>& tracks) {
+        std::vector<File> out;
+        std::unordered_map<std::string, size_t> at;
+        PathRec pr;
+        for (uint32_t t : tracks) {
+            if (!s.path(t, pr) || pr.size <= 0)
+                continue;
+            auto it = at.find(pr.path);
+            if (it == at.end()) {
+                at.emplace(pr.path, out.size());
+                out.push_back({pr.path, pr.size, pr.mtime, {t}});
+            } else {
+                out[it->second].tracks.push_back(t);
+            }
+        }
+        return out;
+    };
+    std::vector<uint8_t> taken(next.tracks(), 0);
+    std::vector<uint32_t> gone_t, added_t;
+    for (uint32_t j = 0; j < new_of.size(); j++)
+        if (new_of[j] == kNone)
+            gone_t.push_back(j);
+        else if ((new_of[j] & ~kReparsed) < taken.size())
+            taken[new_of[j] & ~kReparsed] = 1;
+    if (gone_t.empty())
+        return;
+    for (uint32_t i = 0; i < next.tracks(); i++)
+        if (!taken[i])
+            added_t.push_back(i);
+    if (added_t.empty())
+        return;
+    std::vector<File> gone = group(*old_, gone_t), added = group(next, added_t);
+    auto key = [](const File& f, bool base) {
+        return std::to_string(f.size) + ":" + std::to_string(f.mtime) + ":" + (base ? base_of(f.path) : dir_of(f.path));
+    };
+    for (bool base : {true, false}) {
+        std::unordered_map<std::string, std::pair<int, size_t>> from, to;
+        for (size_t g = 0; g < gone.size(); g++)
+            if (!gone[g].paired) {
+                auto& c = from[key(gone[g], base)];
+                c.first++;
+                c.second = g;
+            }
+        for (size_t a = 0; a < added.size(); a++)
+            if (!added[a].paired) {
+                auto& c = to[key(added[a], base)];
+                c.first++;
+                c.second = a;
+            }
+        for (const auto& f : from) {
+            auto t = to.find(f.first);
+            if (f.second.first != 1 || t == to.end() || t->second.first != 1)
+                continue;
+            File& g = gone[f.second.second];
+            File& a = added[t->second.second];
+            g.paired = a.paired = true;
+            for (uint32_t j : g.tracks)
+                for (uint32_t i : a.tracks)
+                    if (track_sub(old_->track(j)) == track_sub(next.track(i))) {
+                        new_of[j] = i | kReparsed;
+                        st_.moved.push_back({old_->track(j).id, next.track(i).id});
+                        break;
+                    }
+        }
+    }
+}
+
 void Scan::album_moves(const Snapshot& next, const std::vector<uint32_t>& new_of)
 {
     if (!old_ || new_of.size() != old_->tracks())
@@ -2209,6 +2315,13 @@ std::shared_ptr<const Snapshot> Scan::run(Persist* persist, std::atomic<int>* fo
         done(ScanStatus::Failed);
         return nullptr;
     }
+    bool unread = false;
+    std::string left = finish_pair(o_.data_dir, &unread);
+    if (!left.empty() && !unread) {
+        st_.error = o_.data_dir + "/" + left + ": not finished";
+        done(ScanStatus::Failed);
+        return nullptr;
+    }
     read_splits();
     int loaded = -1;
     {
@@ -2284,7 +2397,12 @@ std::shared_ptr<const Snapshot> Scan::run(Persist* persist, std::atomic<int>* fo
         loaded = staged(stages_.load, [&] { return load_old(); });
     if (!loaded)
         fprintf(stderr, "funeos: scan: old paths.bin unusable, parsing every file\n");
-    stamp_ = new_stamp();
+    if (!new_stamp(stamp_)) {
+        st_.error = std::string("scan stamp: no random bytes: ") + strerror(errno);
+        fprintf(stderr, "funeos: scan: %s\n", st_.error.c_str());
+        done(ScanStatus::Failed);
+        return nullptr;
+    }
     paths_path_ = o_.data_dir + "/" + kPathsFile;
     if (old_) {
         tracks_.reserve(old_->tracks() + 256);
@@ -2338,29 +2456,62 @@ std::shared_ptr<const Snapshot> Scan::run(Persist* persist, std::atomic<int>* fo
     LibParts parts = serialize();
     std::vector<AlbumBuild>().swap(albums_);
     sample();
-    if (!paths_.finish()) {
-        st_.error = paths_path_ + ": write failed";
+    std::string lib_path = o_.data_dir + "/" + kLibFile, lib_tmp = lib_path + ".tmp";
+    bool lib_staged = false;
+    auto unsaved = [&](std::string why) -> std::shared_ptr<const Snapshot> {
+        st_.error = std::move(why);
+        fprintf(stderr, "funeos: scan: %s\n", st_.error.c_str());
+        paths_.abort();
+        if (lib_staged)
+            unlink(lib_tmp.c_str());
         written.stop();
         done(ScanStatus::Failed);
         return nullptr;
-    }
-    std::string lib_path = o_.data_dir + "/" + kLibFile;
-    int fd = ::open(paths_path_.c_str(), O_RDONLY | O_CLOEXEC);
+    };
+    if (!paths_.seal())
+        return unsaved(paths_path_ + ": write failed");
+    int fd = ::open((paths_path_ + ".tmp").c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
+        return unsaved(paths_path_ + ".tmp: cannot open: " + strerror(errno));
     std::shared_ptr<const Snapshot> snap = Snapshot::build(std::move(parts), stamp_, fd);
-    if (!snap) {
-        st_.error = lib_path + ": inconsistent artist lists";
-        written.stop();
-        done(ScanStatus::Failed);
-        return nullptr;
-    }
-    if (persist)
-        persist->write(lib_path, snap, snap->segments(), board::kDataMode);
-    else if (!write_atomic(lib_path, snap->segments(), "", board::kDataMode))
-        st_.error = lib_path + ": write failed";
+    if (!snap)
+        return unsaved(lib_path + ": inconsistent artist lists");
+    uint64_t need = (uint64_t)snap->head().body_bytes + sizeof(LibHeader);
+    if (need > kLibCap)
+        return unsaved(lib_path + ": " + std::to_string(need >> 10) + " kB, over the " + std::to_string(kLibCap >> 20) +
+                       " MiB cap");
+    if (persist && o_.drop_seq)
+        persist->wait_done(o_.drop_seq);
+    uint64_t free = 0;
+    if (!fs_free(o_.data_dir, free))
+        return unsaved(o_.data_dir + ": free room not read: " + strerror(errno));
+    if (free < need + kCardMargin)
+        return unsaved(o_.data_dir + ": " + std::to_string(free >> 10) + " kB free of " +
+                       std::to_string((need + kCardMargin) >> 10) + " kB wanted for " + kLibFile);
     written.stop();
+    if (!staged(stages_.lib, [&] { return write_staged(lib_tmp, snap->segments(), board::kDataMode); }))
+        return unsaved(lib_path + ": write failed: " + strerror(errno));
+    lib_staged = true;
+    bool synced = true;
+    size_t landed = staged(stages_.commit, [&] {
+        return rename_in(o_.data_dir,
+                         {{std::string(kPathsFile) + ".tmp", kPathsFile}, {std::string(kLibFile) + ".tmp", kLibFile}},
+                         synced);
+    });
+    int e = errno;
+    if (!landed)
+        return unsaved(paths_path_ + ": rename failed: " + strerror(e));
+    paths_.landed();
+    if (landed == 1) {
+        st_.error = lib_path + ": rename failed: " + strerror(e);
+        fprintf(stderr, "funeos: scan: %s\n", st_.error.c_str());
+    } else if (!synced) {
+        fprintf(stderr, "funeos: scan: %s not synced after the library commit: %s\n", o_.data_dir.c_str(), strerror(e));
+    }
     staged(stages_.splits, [&] { write_splits(persist); });
     close_window(snap->head().paths_stamp, persist);
-    staged(stages_.write, [&] {
+    staged(stages_.remap, [&] {
+        move_rule(*snap, new_of);
         album_moves(*snap, new_of);
         id_moves(*snap, new_of);
     });

@@ -5,9 +5,9 @@
 #include <climits>
 #include <cstdint>
 #include <poll.h>
-#include <sys/eventfd.h>
 #include <time.h>
 #include <unistd.h>
+#include "../../core/plat.h"
 
 namespace fa {
 
@@ -36,23 +36,23 @@ struct NoSeam {
 template <typename Seam>
 class WakerT {
 public:
-    WakerT() : efd_(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)) {}
+    WakerT() : efd_(fd::plat::wake_open()) {}
     ~WakerT()
     {
-        if (efd_ >= 0)
-            close(efd_);
+        if (fd::plat::wake_ok(efd_))
+            fd::plat::wake_close(efd_);
     }
     WakerT(const WakerT&) = delete;
     WakerT& operator=(const WakerT&) = delete;
 
-    bool ok() const { return efd_ >= 0; }
+    bool ok() const { return fd::plat::wake_ok(efd_); }
     short revents() const { return revents_; }
 
     template <typename Ready>
     WaitEnd wait(uint32_t mask, int64_t until, Ready ready, int fd = -1, short events = POLLIN)
     {
         WaitEnd e = run(mask, until, ready, fd, events);
-        timed_ = e == WaitEnd::TimedOut && efd_ >= 0 && ready_at_timeout_;
+        timed_ = e == WaitEnd::TimedOut && fd::plat::wake_ok(efd_) && ready_at_timeout_;
         if (e == WaitEnd::TimedOut)
             add(timeouts_);
         return e;
@@ -114,11 +114,9 @@ private:
 
     void signal()
     {
-        if (efd_ < 0)
+        if (!fd::plat::wake_ok(efd_))
             return;
-        uint64_t one = 1;
-        ssize_t n = write(efd_, &one, sizeof one);
-        (void)n;
+        fd::plat::wake_signal(efd_);
     }
 
     template <typename Ready>
@@ -134,8 +132,8 @@ private:
         Seam::before_poll();
         pollfd p[2];
         nfds_t n = 0;
-        if (efd_ >= 0)
-            p[n++] = pollfd{efd_, POLLIN, 0};
+        if (fd::plat::wake_ok(efd_))
+            p[n++] = pollfd{fd::plat::wake_fd(efd_), POLLIN, 0};
         nfds_t at = n;
         if (fd >= 0)
             p[n++] = pollfd{fd, events, 0};
@@ -149,11 +147,8 @@ private:
         }
         ready_at_timeout_ = r == 0 && ready();
         uint32_t was = armed_.exchange(0, std::memory_order_relaxed);
-        if (r > 0 && efd_ >= 0 && (p[0].revents & POLLIN)) {
-            uint64_t v;
-            ssize_t k = read(efd_, &v, sizeof v);
-            (void)k;
-        }
+        if (r > 0 && fd::plat::wake_ok(efd_) && (p[0].revents & POLLIN))
+            fd::plat::wake_drain(fd::plat::wake_fd(efd_));
         WaitEnd e = WaitEnd::TimedOut;
         revents_ = r > 0 && fd >= 0 ? p[at].revents : 0;
         if (r > 0 && fd >= 0 && p[at].revents)
@@ -167,7 +162,7 @@ private:
         return e;
     }
 
-    int efd_;
+    fd::plat::WakeFd efd_;
     bool timed_ = false;
     bool ready_at_timeout_ = false;
     short revents_ = 0;

@@ -109,7 +109,7 @@ private:
     void load_side();
     void want_rewrite() { want_ = true; }
     void cap();
-    void new_log();
+    bool new_log();
 
     Persist* persist_ = nullptr;
     std::string path_, name_ = "play log";

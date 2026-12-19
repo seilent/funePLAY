@@ -22,6 +22,7 @@ ogg_url=https://downloads.xiph.org/releases/ogg/libogg-1.3.5.tar.gz
 tremor_url=https://gitlab.xiph.org/xiph/tremor/-/archive/820fb3237ea81af44c9cc468c8b4e20128e3e5ad/tremor-820fb3237ea81af44c9cc468c8b4e20128e3e5ad.tar.gz
 opus_url=https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz
 opusfile_url=https://downloads.xiph.org/releases/opus/opusfile-0.12.tar.gz
+wavpack_url=https://github.com/dbry/WavPack/releases/download/5.9.0/wavpack-5.9.0.tar.xz
 mp3_sha=997b7ee18de6e6b81e2a83f1ea9fc62aef25c62b28d48db95635f49e65de0a2f
 mac_ver=13.46
 mac_url=https://monkeysaudio.com/files/MAC_1346_SDK.zip
@@ -38,7 +39,7 @@ pin() {
     [ "$(printf '%s\n' "$line" | grep -c .)" -eq 1 ] || { echo "third-party: no single $1 pin in $fo/build.sh" >&2; exit 1; }
     line=${line#*\"}
     line=${line%\"*}
-    echo "${line%% *} ${line##* }"
+    echo "$line"
 }
 
 get() {
@@ -54,9 +55,9 @@ get() {
 }
 
 fetch() {
-    local p name sha url v
+    local p name sha suf url v
     p=$(pin "$1")
-    read -r name sha <<< "$p"
+    read -r name sha suf <<< "$p"
     case $name in
         dr_flac.h) url=$flac_url ;;
         dr_wav.h) url=$wav_url ;;
@@ -65,8 +66,10 @@ fetch() {
         tremor-*) url=$tremor_url ;;
         opus-*) url=$opus_url ;;
         opusfile-*) url=$opusfile_url ;;
+        wavpack-*) url=$wavpack_url ;;
         *) echo "third-party: no url for $name" >&2; exit 1 ;;
     esac
+    [ -z "$suf" ] || [[ $url == *."$suf" ]] || { echo "third-party: $url is no $suf, as the $name pin names" >&2; exit 1; }
     v=${name#*-}
     [ "$v" = "$name" ] || [[ $url == *[/-]"$v".tar.* || $url == *[/-]"$v"/* ]] ||
         { echo "third-party: no url line for this version: $name" >&2; exit 1; }
@@ -99,12 +102,56 @@ mk_list() {
     sed -n "/^$2 = /,/^\$/p" "$1" | grep -o '[A-Za-z0-9_/]*\.c'
 }
 
+walk() {
+    local name=$1 gen=$2 incs=$3 k p f d n x hit i=0
+    shift 3
+    local -a queue=("$@")
+    local -A seen=()
+    while [ "$i" -lt "${#queue[@]}" ]; do
+        read -r k p <<< "${queue[$i]}"
+        i=$((i + 1))
+        [ -z "${seen["$k $p"]:-}" ] || continue
+        seen["$k $p"]=1
+        f=$p
+        if [ "$k" = t ]; then
+            [ -f "$src/$p" ] || { echo "third-party: $name has no $p" >&2; exit 1; }
+            echo "$p" >> "$tmp/keep"
+            f=$src/$p
+        fi
+        d=$(dirname "$p")
+        while read -r n; do
+            hit=
+            if [ "$k" = s ] && [ -f "$d/$n" ]; then
+                hit="s $(realpath -m -s --relative-to=. "$d/$n")"
+            elif [[ " $gen " == *" $n "* ]]; then
+                continue
+            elif [ "$k" = t ] && [ -f "$src/$d/$n" ]; then
+                hit="t $(cd "$src" && realpath -m -s --relative-to=. "$d/$n")"
+            else
+                for x in $incs; do
+                    if [ -f "$src/$x/$n" ]; then
+                        hit="t $(cd "$src" && realpath -m -s --relative-to=. "$x/$n")"
+                        break
+                    fi
+                done
+                if [ -z "$hit" ] && [ "$k" = s ] && [ -f "$src/$n" ]; then
+                    hit="t $n"
+                fi
+            fi
+            [ -n "$hit" ] || { echo "third-party: $n, included by $p, is in neither $name, its generated headers nor $d" >&2; exit 1; }
+            queue+=("$hit")
+        done < <(sed -nE 's/^[[:space:]]*#[[:space:]]*include[[:space:]]*"([^"]+)".*/\1/p' "$f")
+    done
+}
+
 rm -rf "${out:?}"
 
 dst=$out/dr_libs-$dr_rev
 mkdir -p "$dst"
 fetch dr_flac.h
-cp "$got" "$dst/dr_flac.h"
+patch --fuzz=0 --batch --forward --no-backup-if-mismatch -s -r - -o "$tmp/dr_flac.h" "$got" \
+    < "$fo/patches/dr_flac-speed.patch" || { echo "third-party: dr_flac-speed.patch does not apply" >&2; exit 1; }
+cp "$tmp/dr_flac.h" "$dst/dr_flac.h"
 fetch dr_wav.h
 cp "$got" "$dst/dr_wav.h"
 get "https://raw.githubusercontent.com/mackron/dr_libs/$dr_rev/dr_mp3.h" "$mp3_sha"
@@ -148,6 +195,16 @@ sources "${opus[@]}"
 unpack opusfile-
 keep COPYING src/info.c src/internal.c src/opusfile.c src/stream.c
 sources src/info.c src/internal.c src/opusfile.c src/stream.c
+
+unpack wavpack-
+wavpack=(src/common_utils.c src/decorr_utils.c src/entropy_utils.c src/open_utils.c src/read_words.c src/unpack.c
+    src/unpack_floats.c src/unpack_seek.c src/unpack_utils.c src/tags.c src/unpack_dsd.c)
+echo COPYING > "$tmp/keep"
+walk "$pinned" "" include "${wavpack[@]/#/t }"
+sort -u "$tmp/keep" -o "$tmp/keep"
+mkdir -p "$dst"
+(cd "$src" && xargs -d '\n' -a "$tmp/keep" cp --parents -t "$root/$dst")
+sources "${wavpack[@]}"
 
 get "$mac_url" "$mac_sha"
 src=$tmp/src/mac
@@ -214,37 +271,9 @@ for f in jmemarena.c jpegio.h render.cpp; do
         queue+=("s engine/funeos/player/lib/$f")
     fi
 done
-declare -A seen
 jpeg_lic=(LICENSE.md README.ijg simd/nasm/jsimdext.inc)
 printf '%s\n' "${jpeg_lic[@]}" > "$tmp/keep"
-i=0
-while [ "$i" -lt "${#queue[@]}" ]; do
-    read -r k p <<< "${queue[$i]}"
-    i=$((i + 1))
-    [ -z "${seen["$k $p"]:-}" ] || continue
-    seen["$k $p"]=1
-    f=$p
-    if [ "$k" = t ]; then
-        [ -f "$src/$p" ] || { echo "third-party: $jpeg_name has no $p" >&2; exit 1; }
-        echo "$p" >> "$tmp/keep"
-        f=$src/$p
-    fi
-    d=$(dirname "$p")
-    while read -r n; do
-        if [ "$k" = s ] && [ -f "$d/$n" ]; then
-            queue+=("s $(realpath -m -s --relative-to=. "$d/$n")")
-        elif [[ " ${jpeg_gen[*]} " == *" $n "* ]]; then
-            :
-        elif [ "$k" = t ] && [ -f "$src/$d/$n" ]; then
-            queue+=("t $(cd "$src" && realpath -m -s --relative-to=. "$d/$n")")
-        elif [ "$k" = s ] && [ -f "$src/$n" ]; then
-            queue+=("t $n")
-        else
-            echo "third-party: $n, included by $p, is in neither $jpeg_name, its generated headers nor $d" >&2
-            exit 1
-        fi
-    done < <(sed -nE 's/^[[:space:]]*#[[:space:]]*include[[:space:]]*"([^"]+)".*/\1/p' "$f")
-done
+walk "$jpeg_name" "${jpeg_gen[*]}" "" "${queue[@]}"
 sort -u "$tmp/keep" -o "$tmp/keep"
 (cd "$src" && xargs -d '\n' -a "$tmp/keep" cp --parents -t "$root/$dst")
 sed -e "s/@JPEG_LIB_VERSION@/62/" -e "s/@VERSION@/$jpeg_version/" -e "s/@LIBJPEG_TURBO_VERSION_NUMBER@/2001005/" \

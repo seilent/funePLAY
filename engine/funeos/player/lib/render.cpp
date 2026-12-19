@@ -177,16 +177,22 @@ const char* refuse(jpeg_decompress_struct& c, int w, int h, int progressive_max 
     return nullptr;
 }
 
+constexpr int kJpegScans = 100;
+
 struct JStop {
     jpeg_progress_mgr pub;
     const RenderPoll* poll = nullptr;
-    volatile bool hit = false;
+    volatile bool hit = false, scans = false;
 };
 
 void j_poll(j_common_ptr c)
 {
     JStop* p = (JStop*)c->progress;
-    if (p->poll->cut(p->poll->ctx)) {
+    if (c->is_decompressor && ((j_decompress_ptr)c)->input_scan_number > kJpegScans) {
+        p->scans = true;
+        ERREXIT(c, JERR_OUT_OF_MEMORY);
+    }
+    if (p->poll->cut && p->poll->cut(p->poll->ctx)) {
         p->hit = true;
         ERREXIT(c, JERR_OUT_OF_MEMORY);
     }
@@ -497,6 +503,55 @@ bool jpeg_check(int fd, int w, int h, Arena& hdr, JpegInfo& out)
     return ok;
 }
 
+bool jpeg_check(const uint8_t* p, size_t n, Arena& hdr, JpegInfo& out)
+{
+    out = JpegInfo{};
+    out.size = n;
+    out.crc = crc32(p, n);
+    FdSrc scan{};
+    eoi_scan(&scan, p, n);
+    out.eoi = scan.eoi;
+    Arena* prev = Arena::bound();
+    hdr.reset();
+    hdr.bind();
+    jpeg_decompress_struct c;
+    JErr err;
+    JMem mem;
+    memset(&c, 0, sizeof c);
+    c.err = jpeg_std_error(&err.pub);
+    j_errors(err);
+    volatile bool created = false, ok = false;
+    if (setjmp(err.jump)) {
+        out.why = err.msg;
+        ok = false;
+    } else {
+        jpeg_create_decompress(&c);
+        created = true;
+        m_attach(c, mem, p, n);
+        jpeg_read_header(&c, TRUE);
+        if (const char* r = refuse(c, 0, 0)) {
+            out.why = r;
+        } else {
+            c.out_color_space = JCS_RGB;
+            jpeg_calc_output_dimensions(&c);
+            out.w = (int)c.image_width;
+            out.h = (int)c.image_height;
+            ok = out.eoi;
+            if (!ok)
+                out.why = "truncated";
+        }
+    }
+    if (created)
+        jpeg_destroy_decompress(&c);
+    out.peak = hdr.peak();
+    if (prev)
+        prev->bind();
+    else
+        Arena::unbind();
+    hdr.reset();
+    return ok;
+}
+
 namespace {
 
 struct RenderIn {
@@ -539,14 +594,15 @@ Render render_in(const RenderIn& in, int w, int h, uint16_t focus_x, uint16_t fo
     if (setjmp(err.jump)) {
         bool stop = cut || prog.hit;
         res = stop ? Render::Cut : err.pub.msg_code == JERR_OUT_OF_MEMORY ? Render::Capped : Render::Failed;
+        if (prog.scans)
+            res = Render::Refused;
         if (why)
-            *why = stop ? "cut" : err.msg;
+            *why = prog.scans ? "too many scans" : stop ? "cut" : err.msg;
         out.clear();
     } else {
         jpeg_create_decompress(&c);
         created = true;
-        if (poll.cut)
-            c.progress = &prog.pub;
+        c.progress = &prog.pub;
         if (in.p)
             m_attach(c, mem, in.p, in.n);
         else

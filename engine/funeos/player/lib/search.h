@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "../core/plat.h"
 #include "index.h"
 
 namespace fd {
@@ -76,7 +77,7 @@ public:
     ~SearchWorker();
     bool start();
     void stop();
-    int event_fd() const { return efd_; }
+    int event_fd() const { return plat::wake_fd(efd_); }
     void submit(std::shared_ptr<const SearchIndex> index, std::shared_ptr<const Snapshot> snap, const std::string& query);
     bool take(SearchJob& out);
     bool idle() const;
@@ -92,7 +93,7 @@ private:
     std::shared_ptr<const SearchIndex> busy_index_;
     std::string busy_query_;
     bool quit_ = false, held_ = false, busy_ = false;
-    int efd_ = -1;
+    plat::WakeFd efd_ = plat::kNoWake;
 };
 
 }

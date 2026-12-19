@@ -4,7 +4,9 @@
 #include <cstring>
 #include <string_view>
 
+#include "index.h"
 #include "tags.h"
+#include "util.h"
 
 namespace fd {
 
@@ -12,39 +14,14 @@ namespace {
 
 std::string lead(const std::string& s) { return !s.empty() && (s[0] == '#' || (unsigned char)s[0] <= ' ') ? "./" + s : s; }
 
-std::string trim(std::string_view s)
-{
-    size_t a = 0, b = s.size();
-    while (a < b && (unsigned char)s[a] <= ' ')
-        a++;
-    while (b > a && (unsigned char)s[b - 1] <= ' ')
-        b--;
-    return std::string(s.substr(a, b - a));
-}
-
 bool extinf(const std::string& line) { return m3u_fold(line.substr(0, 7)) == "#extinf"; }
-
-int hex(char c)
-{
-    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
-}
 
 std::string uri_path(const std::string& s)
 {
     std::string rest = s.substr(7);
     if (rest.compare(0, 9, "localhost") == 0)
         rest = rest.substr(9);
-    std::string out;
-    for (size_t i = 0; i < rest.size(); i++) {
-        int h, l;
-        if (rest[i] == '%' && i + 2 < rest.size() && (h = hex(rest[i + 1])) >= 0 && (l = hex(rest[i + 2])) >= 0) {
-            out += (char)(h * 16 + l);
-            i += 2;
-        } else {
-            out += rest[i];
-        }
-    }
-    return out;
+    return pct_decode(rest);
 }
 
 }
@@ -178,6 +155,15 @@ M3u m3u_parse(const std::vector<uint8_t>& raw, const std::string& dir, const std
     }
     flush();
     return m;
+}
+
+std::vector<std::string> m3u_rows(const M3u& m)
+{
+    std::vector<std::string> out;
+    for (const M3uItem& it : m.items)
+        if (it.entry && !it.rel.empty())
+            out.push_back(track_key(it.rel, it.cue));
+    return out;
 }
 
 std::vector<uint8_t> m3u_bytes(const M3u& m)

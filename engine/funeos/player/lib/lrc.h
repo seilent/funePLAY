@@ -5,6 +5,8 @@
 #include <string_view>
 #include <vector>
 
+#include "fetchtab.h"
+
 namespace fd {
 
 constexpr size_t kLrcCap = 64u << 10;
@@ -61,6 +63,8 @@ struct Lyrics {
     LrcSource source = LrcSource::None;
     uint8_t level = 0;
     std::string isrc;
+    FetchSrc from = FetchSrc::None;
+    bool want = false;
     bool pending = false;
     bool span = false;
     bool unread = false;
@@ -73,6 +77,8 @@ struct LyricsFound {
     LrcSource source = LrcSource::None;
     bool span = false;
     std::string isrc;
+    FetchSrc from = FetchSrc::None;
+    bool want = false;
 };
 
 std::string lrc_path(const std::string& audio);

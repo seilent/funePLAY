@@ -182,6 +182,7 @@ public:
     virtual int write(const void* data, uint32_t frames) = 0;
     virtual bool position(uint32_t& delay, timespec& ts) = 0;
     virtual bool flush() = 0;
+    virtual void stop() { flush(); }
     virtual void drain() = 0;
     virtual void close() = 0;
     virtual uint32_t xruns() const = 0;

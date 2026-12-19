@@ -17,7 +17,7 @@ using StagePut = bool (*)(void* ctx, const uint8_t* bytes, uint32_t frames);
 
 class RateStage {
 public:
-    RateStage();
+    explicit RateStage(uint32_t coef_cap = kStageCoefCap);
     ~RateStage();
     RateStage(const RateStage&) = delete;
     RateStage& operator=(const RateStage&) = delete;
@@ -31,6 +31,7 @@ public:
     bool halved() const { return rs_.halved(); }
     uint32_t buffered() const { return rs_.buffered(); }
     uint32_t delay() const { return rs_.active() ? rs_.buffered() : 0; }
+    bool steps(uint32_t& out, uint32_t& in) const { return rs_.steps(out, in); }
     bool run(const void* data, uint32_t frames, OutFormat f, StagePut put, void* ctx, uint32_t* used = nullptr);
     bool flush(OutFormat f, StagePut put, void* ctx);
     void require(bool on) { required_ = on; }
@@ -38,7 +39,7 @@ public:
     size_t lock_size() const { return lock_size_; }
 
 private:
-    Resampler rs_{kStageCoefCap, true};
+    Resampler rs_;
     int32_t* q27_ = nullptr;
     int32_t* res_ = nullptr;
     uint8_t* bytes_ = nullptr;

@@ -167,7 +167,7 @@ void Session::play_slot(uint32_t slot, uint64_t frame, bool paused, uint32_t rat
         yielded_ = true;
         return;
     }
-    if (postpone && !eng_->live_owner() &&
+    if (postpone && !eng_->sole_owner() &&
         (status_ != Status::Playing || yielded_ || (decoding_key_ == cur_key_ && !eng_->fading()))) {
         bool loud = status_ == Status::Playing && !yielded_ && !eng_->paused();
         post_.on = true;
@@ -191,7 +191,7 @@ void Session::play_slot(uint32_t slot, uint64_t frame, bool paused, uint32_t rat
         return;
     }
     if (!paused)
-        if (uint32_t owner = eng_->live_owner())
+        if (uint32_t owner = eng_->sole_owner())
             took_live_ = owner;
     yielded_ = false;
     if (paused && !eng_->paused())

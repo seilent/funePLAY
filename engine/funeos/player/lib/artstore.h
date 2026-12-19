@@ -23,7 +23,19 @@ constexpr uint8_t kOriginLibrary = 1, kOriginPhone = 2;
 constexpr uint32_t kSrcMaxBytes = 4u << 20;
 constexpr int64_t kTouchFrom = 1735689600;
 
-enum class PushCode : uint8_t { Ok, Crc, TooBig, BadValue, NoSpace, Busy, WriteError, Refused, NotFound };
+enum class PushCode : uint8_t {
+    Ok,
+    Crc,
+    TooBig,
+    BadValue,
+    NoSpace,
+    Busy,
+    WriteError,
+    Refused,
+    NotFound,
+    Failed,
+    ReadOnly,
+};
 
 struct ImgHead {
     std::string name, mbid, source, credit;
@@ -38,7 +50,7 @@ struct ArtistEntry {
     uint64_t key = 0;
     std::string name, mbid, source, credit;
     uint32_t crc = 0, size = 0;
-    int64_t mtime = 0;
+    int64_t mtime = 0, made = 0;
     bool wrong = false;
     uint8_t origin = 0;
     uint16_t fx = kNoFocus, fy = kNoFocus;
@@ -51,6 +63,7 @@ struct ArtistEntry {
 std::string cap_meta(const std::string& s);
 bool jpeg_frame(const uint8_t* p, size_t n, int& w, int& h);
 bool svc_source(std::string_view source);
+bool unit_source(std::string_view source);
 
 inline bool art_tree_rule(const std::string& name, bool, int depth, bool& enter, bool& untimed)
 {
@@ -66,7 +79,7 @@ inline bool art_tree_rule(const std::string& name, bool, int depth, bool& enter,
     return true;
 }
 
-constexpr size_t kSvcBlocks = 1024, kPhoneBlocks = 1024;
+constexpr size_t kSvcBlocks = 1024, kPhoneBlocks = 1024, kUnitBlocks = 1024;
 
 struct ArtOptions {
     std::function<void(const std::atomic<bool>&)> on_dir;
@@ -92,6 +105,17 @@ struct ArtOptions {
     std::function<bool(const std::string&)> card_mount;
 };
 
+struct ArtChanges {
+    uint32_t files = 0;
+    uint64_t bytes = 0;
+    void wrote(uint64_t n)
+    {
+        files++;
+        bytes += n;
+    }
+    bool any() const { return files || bytes; }
+};
+
 enum class Rebuild { Complete, Cut, Incomplete, Failed };
 enum class ArtWalk { Full, Partial, Confirmed };
 
@@ -106,6 +130,12 @@ bool parse_info(const std::vector<uint8_t>& b, ArtistEntry& e, bool src = false)
 
 using PushGate = std::function<PushCode()>;
 
+struct ArtBan {
+    uint64_t key = 0;
+    uint32_t crc = 0, size = 0;
+    uint8_t tier = 0;
+};
+
 class ArtistStore {
 public:
     ~ArtistStore() { close(); }
@@ -117,9 +147,11 @@ public:
     const std::string& error() const { return error_; }
     PushCode begin(const ImgHead& h, uint32_t& offset, uint32_t& prefix_crc, const PushGate* gate = nullptr);
     PushCode data(uint32_t offset, const uint8_t* p, size_t n);
-    PushCode end(uint32_t crc);
-    bool remove(const std::string& name);
-    PushCode ban(const std::string& name, uint32_t crc);
+    PushCode end(uint32_t crc, int64_t made = 0);
+    bool remove(const std::string& name, PushCode* code = nullptr);
+    PushCode ban(const std::string& name, uint32_t crc, std::vector<ArtBan>* added = nullptr,
+                 std::vector<ArtBan>* dropped = nullptr);
+    std::vector<ArtBan> bans();
     bool tag(const std::string& name, uint8_t bits);
     uint8_t origin(uint64_t key) const;
     std::vector<ArtistEntry> listed() const;
@@ -137,7 +169,7 @@ public:
     const std::vector<ArtistEntry>& sources() const { return sources_; }
     uint64_t src_bytes() const;
     uint32_t prune(std::vector<uint64_t> keep, const std::vector<uint64_t>& old, const std::vector<uint64_t>& left,
-                   uint64_t& bytes);
+                   uint64_t& bytes, std::vector<uint64_t>* gone = nullptr);
     bool origins_dirty() const { return origins_dirty_; }
     bool origins_due() const { return origins_dirty_ && !origins_failed_; }
     bool flush_origins();
@@ -164,7 +196,11 @@ public:
     size_t walk_at() const { return walk_at_; }
     size_t walk_dirs() const { return walk_all_; }
     bool walk_kept() const { return walk_kept_; }
-    bool trusted() const { return trusted_ && src_trusted_; }
+    bool walk_moved() const { return walk_moved_; }
+    bool settled() const { return settled_; }
+    bool walk_failed() const { return walk_failed_; }
+    bool index_failed() const { return index_failed_; }
+    int fail_err() const { return fail_err_; }
     bool drop(uint64_t key);
     void drop_full(uint64_t key);
     void touch(uint64_t key, int64_t now_s);
@@ -175,11 +211,14 @@ public:
     std::string part_path(uint64_t key, bool full = false) const;
     uint64_t bytes() const;
     uint64_t svc_bytes() const;
-    bool block(uint64_t key);
-    bool blocked(uint64_t key);
+    bool block(uint64_t key, PushCode& code);
+    int svc_block(uint64_t key);
+    bool svc_read() const { return blocks_loaded_; }
+    int unit_block(uint64_t key);
     const std::vector<uint64_t>& blocks();
-    uint32_t drop_svc(const std::string& source);
+    uint32_t drop_svc(const std::string& source, std::vector<uint64_t>* gone = nullptr);
     void fail_mkdirs(std::function<int(const std::string&)> f) { fail_mkdirs_ = std::move(f); }
+    void take_changes(ArtChanges& into);
 
 private:
     struct Part {
@@ -198,26 +237,32 @@ private:
     bool exists_any(const std::string& path);
     bool stat_any(const std::string& path, ArtStat& st);
     bool touch_any(const std::string& path, int64_t seconds);
-    void remove_file(const std::string& path);
+    void remove_file(const std::string& path, bool now = true);
+    void remove_dir(const std::string& path);
+    void sync_gone();
+    bool write_fresh(const std::string& path, const std::vector<uint8_t>& b);
     int64_t file_mtime(const std::string& path);
     std::string shown_path(std::string path) const;
     Part* part(uint64_t key, bool full);
-    void drop_part(uint64_t key, bool full);
+    void drop_part(uint64_t key, bool full, bool now = true);
     bool make_dirs(const std::string& path);
-    void load_blocks();
-    void save_blocks();
+    void load_blocks(bool unit = false);
+    bool save_blocks(bool unit = false);
+    void drop_held();
+    bool add_block(uint64_t key, bool unit);
     void unblock(uint64_t key);
     void load_bans();
     bool banned(uint64_t key, uint32_t crc, uint32_t size);
     bool cut(Part& p, uint32_t len);
-    bool write_info(const ArtistEntry& e);
-    bool write_src_info(const ArtistEntry& e);
-    PushCode end_source(Part& p);
+    bool write_info(const ArtistEntry& e, bool* landed = nullptr);
+    bool write_made(const std::string& path, const std::string& b, const timespec& at, bool* landed = nullptr);
+    bool write_src_info(ArtistEntry& e, bool keep, bool* landed = nullptr);
+    PushCode end_source(Part& p, int64_t made);
     PushCode sof_scan(Part& p);
     void set_aside(uint64_t key);
     void drop_source(uint64_t key);
     bool flush_sources();
-    void heal_origins();
+    bool heal_origins();
     void add_origin(uint64_t key, uint8_t bits);
     void drop_origin(uint64_t key);
     void load_origins(bool all = false);
@@ -248,9 +293,10 @@ private:
     std::vector<ArtistEntry> entries_, sources_, found_src_;
     bool src_dirty_ = false, src_trusted_ = true;
     std::vector<std::pair<uint64_t, uint8_t>> origins_;
-    bool origins_dirty_ = false, origins_failed_ = false;
+    bool origins_dirty_ = false, origins_failed_ = false, made_failed_ = false;
     bool index_dirty_ = false, index_failed_ = false, walking_ = false, walk_cut_ = false, trusted_ = false;
-    bool walk_kept_ = false;
+    bool walk_kept_ = false, walk_moved_ = false, settled_ = false, walk_failed_ = false;
+    int fail_err_ = 0;
     std::vector<std::string> walk_names_, walk_full_, fresh_;
     size_t walk_at_ = 0, walk_all_ = 0;
     uint64_t tier_names_[2] = {}, file_[2][256] = {};
@@ -262,12 +308,14 @@ private:
     bool sum_ok_ = false, sum_due_ = false;
     std::vector<ArtistEntry> found_;
     std::vector<uint64_t> touched_;
-    std::vector<uint64_t> blocks_;
-    bool blocks_loaded_ = false;
+    std::vector<uint64_t> blocks_, unit_blocks_, unit_held_;
+    bool blocks_loaded_ = false, unit_loaded_ = false, unit_said_ = false, svc_said_ = false, unit_fail_said_ = false;
     std::vector<Ban> bans_;
     bool bans_loaded_ = false, bans_bad_ = false;
     std::string error_;
     bool ours_ = false;
+    ArtChanges changes_;
+    std::string gone_;
 };
 
 }

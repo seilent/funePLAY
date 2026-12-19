@@ -4,6 +4,41 @@
 #define DR_WAV_IMPLEMENTATION
 #define DR_WAV_NO_STDIO
 #define DRWAV_MAX_SAMPLE_RATE 768000
+#define DR_FLAC_CRC16_LINE32 crc16_line32
+#include <cstdint>
+#include <cstring>
+
+namespace {
+
+struct Crc16Slices {
+    uint16_t t[4][256];
+};
+
+constexpr Crc16Slices crc16_slices()
+{
+    Crc16Slices s{};
+    for (int x = 0; x < 256; x++) {
+        uint16_t r = uint16_t(x << 8);
+        for (int b = 0; b < 8; b++)
+            r = uint16_t((r & 0x8000) ? (r << 1) ^ 0x8005 : r << 1);
+        s.t[0][x] = r;
+    }
+    for (int k = 1; k < 4; k++)
+        for (int x = 0; x < 256; x++)
+            s.t[k][x] = uint16_t((s.t[k - 1][x] << 8) ^ s.t[0][s.t[k - 1][x] >> 8]);
+    return s;
+}
+
+constexpr Crc16Slices kCrc16 = crc16_slices();
+
+inline uint16_t crc16_line32(uint16_t crc, uint32_t line)
+{
+    return uint16_t(kCrc16.t[3][(line >> 24) ^ (crc >> 8)] ^ kCrc16.t[2][((line >> 16) & 0xff) ^ (crc & 0xff)] ^
+                    kCrc16.t[1][(line >> 8) & 0xff] ^ kCrc16.t[0][line & 0xff]);
+}
+
+}
+
 #include "dr_flac.h"
 #include "dr_wav.h"
 #include "decoder.h"
@@ -121,6 +156,13 @@ public:
             return false;
         }
         open_ = true;
+        uint8_t m[4] = {};
+        int64_t data = int64_t(w_.dataChunkDataPos);
+        if (w_.container != drwav_container_aiff && src->pread(m, sizeof m, data) == int64_t(sizeof m) &&
+            !memcmp(m, "wvpk", 4)) {
+            err = "wavpack before 4.0";
+            return false;
+        }
         if (w_.translatedFormatTag == DR_WAVE_FORMAT_IEEE_FLOAT) {
             err = name + " is float pcm";
             return false;

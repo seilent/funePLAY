@@ -63,7 +63,7 @@ struct EngineEvent {
     enum Type : uint8_t {
         Opened, OpenFailed, Started, Ended, Decoding, DecodeFailed, ReadFailed, LiveEnded, SinkLost,
         LiveDelay, Buffering, BufferingEnd, StallTimeout, Parked, Drained, Reopened, Retuned, LpaFallback, LpaWake,
-        LpaGuard, LpaDeep, LpaTrace
+        LpaGuard, LpaDeep, LpaTrace, LaneEnded
     } type;
     uint32_t gen = 0;
     uint32_t track = 0;
@@ -87,7 +87,13 @@ enum TraceKind : uint32_t {
     TracePollError, TraceWritePrepare, TraceNoRoom, kTraceKinds
 };
 
+#ifdef FD_LPA_FALLS
 constexpr uint32_t kTraceErrors = 0;
+#else
+constexpr uint32_t kTraceErrors = 1u << TraceRefused | 1u << TraceOpenPrepare | 1u << TraceNoStep |
+                                  1u << TraceXrunDeep | 1u << TraceAhead | 1u << TracePollError |
+                                  1u << TraceWritePrepare;
+#endif
 
 inline bool lpa_trace_error(const EngineEvent& ev)
 {
@@ -142,17 +148,37 @@ inline int64_t lpa_bound_ms(const LpaSample& s, int64_t boot_ns)
 
 constexpr int64_t kLpaWakeJumpNs = 10000000, kLpaPollNs = 1000000;
 constexpr uint32_t kLpaCoolMs = 60000, kLpaRearms = 3;
-constexpr uint32_t kLpaBlock = 1024;
+constexpr uint32_t kLpaBlock = 1024, kLpaFrameBytes = 8;
+constexpr uint32_t kLpaPeriodTop = fd::board::kLpaPeriodBytes / kLpaFrameBytes / kLpaBlock * kLpaBlock;
 
 inline SinkRequest lpa_geometry(uint32_t rate)
 {
+#ifdef FD_LPA_FALLS
     return lpa_request(rate, kLpaBlock, fd::board::kLpaBufferMs, fd::board::kLpaPeriodMs);
+#else
+    SinkRequest r = lpa_request(rate, kLpaBlock, fd::board::kLpaBufferMs, fd::board::kLpaPeriodMs);
+    if constexpr (kLpaPeriodTop > 0) {
+        if (r.period > kLpaPeriodTop) {
+            uint64_t frames = uint64_t(rate) * fd::board::kLpaBufferMs / 1000;
+            r.period = r.start = kLpaPeriodTop;
+            r.count = std::max<uint32_t>(2, uint32_t((frames + kLpaPeriodTop / 2) / kLpaPeriodTop));
+        }
+    }
+    if constexpr (fd::board::kLpaRingBytes > 0)
+        r.count = std::min(r.count, fd::board::kLpaRingBytes / (r.period * kLpaFrameBytes));
+    return r;
+#endif
 }
 
 inline uint32_t lpa_shallow(uint32_t rate, uint32_t period, uint32_t buffer, const SinkRequest& plain)
 {
     SinkGeometry g = sink_geometry(rate, plain, 0, 0, 0, 0);
+#ifdef FD_LPA_FALLS
     return std::min(buffer, std::max(3 * period, g.period * g.count));
+#else
+    constexpr uint32_t floor_frames = fd::board::kLpaShallowBytes / kLpaFrameBytes;
+    return std::min(buffer, std::max({3 * period, g.period * g.count, floor_frames}));
+#endif
 }
 
 inline int64_t lpa_refill_wait_ns(int64_t now, int64_t step_at, int64_t period)
@@ -206,8 +232,8 @@ struct StreamStat {
     uint8_t tap[16] = {};
     bool tapped = false;
     uint32_t empty_ms = 0;
-    uint32_t waits[3] = {};
-    uint32_t timeouts[3] = {};
+    uint32_t waits[4] = {};
+    uint32_t timeouts[4] = {};
 };
 
 struct FullGenProbe {
@@ -352,10 +378,7 @@ struct DecodeCmd {
 
 enum class Hold : uint8_t { Link = 1, Sleep = 2 };
 
-enum class EqOut : uint8_t { Dac, Pipe };
-constexpr int kEqOuts = 2;
-
-enum class EngineThread : uint8_t { Output, Decode, Mixer };
+enum class EngineThread : uint8_t { Output, Decode, Mixer, Live };
 
 enum class UiGate : uint8_t { Ok, Floor, Queued, Opening, Restart };
 
@@ -371,9 +394,26 @@ struct OutputCmd {
     LiveParams live{};
     bool unquiet = false;
     int volume = -1;
+    uint32_t live_lo = 0, live_hi = 0;
 };
 
-enum DropValue : int { DropTrack = 1, DropKeep = 2 };
+struct LiveCmd {
+    enum Type : uint8_t { Start, End } type;
+    int fd = -1;
+    uint32_t token = 0;
+    uint32_t gen = 0, end_gen = 0;
+    PcmFormat fmt{};
+    LiveParams live{};
+    bool drain = false;
+};
+
+enum DropValue : int { DropTrack = 1, DropKeep = 2, DropLocal = 4 };
+
+constexpr int kResumeMix = 1;
+
+enum class MixLaneId : uint8_t { Local, Live };
+
+enum LaneWhy : uint32_t { LaneOpen, LaneRoute };
 
 class Decoder;
 class RouteSink;
@@ -441,6 +481,10 @@ public:
     void set_balance(int half_db);
     void set_jack(bool in);
     void set_jack(JackRead r);
+    bool jack_in() const
+    {
+        return !jack_out_.load(std::memory_order_acquire) && !jack_grace_.load(std::memory_order_acquire);
+    }
     void set_run_ahead_ms(uint32_t ms) { run_ahead_ms_ = ms; }
     void set_eq(EqSet* set, EqOut out = EqOut::Dac);
     void gate_dac_eq(bool on);
@@ -456,16 +500,22 @@ public:
     bool long_buffer() const { return lpa_on_.load(); }
     bool lpa_sample(LpaSample& s) const;
     bool lpa_ready() const;
+#ifndef FD_LPA_FALLS
+    bool lpa_idle(bool& idle, bool& deep) const;
+#endif
     static void set_boot_clock(int64_t (*fn)(clockid_t)) { clock_fn_ = fn; }
     static int64_t clock_ns(clockid_t id);
     void hold();
     void reopen();
-    uint32_t live(int fd, const PcmFormat& f, const LiveParams& p);
+    uint32_t live(int fd, const PcmFormat& f, const LiveParams& p, bool mix = false);
     void live_end(uint32_t token);
     uint32_t live_owner() const;
+    uint32_t sole_owner() const;
+    bool live_mixed(uint32_t token) const { return token && live_mix_tok_.load(std::memory_order_acquire) == token; }
+    void set_lane_gain(MixLaneId lane, int32_t q);
     void reroute();
     bool poll(EngineEvent& ev);
-    int event_fd() const { return ev_fd_; }
+    int event_fd() const { return fd::plat::wake_fd(ev_fd_); }
     WaitStats wait_stats(EngineThread t) const;
     static void set_wait_backstop_ms(uint32_t ms) { backstop_ms_ = ms; }
     static void set_refill_keep_ms(uint32_t ms) { keep_ms_ = ms; }
@@ -569,7 +619,7 @@ public:
         if (!started_ || (t == CpuMixer && !mix_started_))
             return false;
         pthread_t th = t == CpuDecode ? dec_thread_ : t == CpuOutput ? out_thread_ : mix_thread_;
-        return pthread_getcpuclockid(th, &id) == 0;
+        return fd::plat::cpu_clock(th, &id) == 0;
     }
     bool decode_nice(int& n) const
     {
@@ -638,12 +688,16 @@ private:
     static void* output_main(void* self);
     static void* mixer_main(void* self);
     static void* prime_main(void* self);
+    static void* live_main(void* self);
     void decode_loop();
+    void live_loop();
     void prime_loop();
     void stop_prime();
-    void prime_post(uint32_t id, std::shared_ptr<StreamSource> src, uint32_t begin_ms, bool dop);
+    void prime_post(uint32_t id, std::shared_ptr<StreamSource> src, const std::string& path, uint32_t begin_ms,
+                    bool dop);
     void prime_cancel();
     bool prime_peek(uint32_t id, PcmFormat& fmt, uint64_t& length, bool& dsd);
+    std::string prime_error(uint32_t id);
     std::unique_ptr<Decoder> prime_take(uint32_t id);
     void output_loop();
     void mixer_loop();
@@ -661,7 +715,7 @@ private:
     bool mixer_dre() const { return fd::board::kHasDre && mixer_ && mixer_->has_dre(); }
     static int64_t backstop(int64_t ns);
     static int64_t second_backstop();
-    int64_t room_backstop(uint32_t need, uint64_t rate) const;
+    int64_t room_backstop(const PcmRing& ring, uint32_t need, uint64_t rate) const;
     int64_t refill_keep(uint64_t rate, bool raised = true) const;
     uint32_t refill_mark(uint64_t rate, bool raised = true) const;
     uint32_t start_high(uint64_t rate, uint32_t speed = kStretchUnity) const;
@@ -675,11 +729,9 @@ private:
     void post(const EngineEvent& ev);
     void note_event()
     {
-        if (ev_fd_ < 0)
+        if (!fd::plat::wake_ok(ev_fd_))
             return;
-        uint64_t one = 1;
-        ssize_t n = write(ev_fd_, &one, sizeof one);
-        (void)n;
+        fd::plat::wake_signal(ev_fd_);
     }
     void free_retired();
     bool lock_image(bool lock);
@@ -689,7 +741,8 @@ private:
     Waker out_w_;
     Waker dec_w_;
     Waker mix_w_;
-    int ev_fd_ = -1;
+    Waker live_w_;
+    fd::plat::WakeFd ev_fd_ = fd::plat::kNoWake;
     inline static std::atomic<uint32_t> backstop_ms_{0};
     inline static std::atomic<uint32_t> keep_ms_{0};
     inline static std::atomic<int (*)(int, int)> nice_fn_{nullptr};
@@ -714,7 +767,15 @@ private:
     std::atomic<uint32_t> long_epoch_{0};
     std::atomic<bool> lpa_on_{false};
     SeqWords<16> lpa_words_;
+#ifndef FD_LPA_FALLS
+    bool lpa_idle_ = false;
+    void lpa_idle_set(bool on);
+#endif
+#ifdef FD_LPA_FALLS
     SeqWords<7> rb_words_;
+#else
+    SeqWords<5> rb_words_;
+#endif
     SeqWords<4> fade_words_;
     uint32_t rb_done_ = 0;
     std::atomic<uint32_t> pos_t_lo_{0}, pos_t_hi_{0}, pos_cap_{0}, pos_rate_{0};
@@ -764,6 +825,7 @@ private:
     std::atomic<uint32_t> start_unit_us_{0};
     std::atomic<bool> start_up_{false};
     PcmRing ring_;
+    PcmRing live_ring_{1u << 20, false};
     ReadAhead ra_;
     ReadAhead xra_;
     SpscQueue<DecodeCmd, 32> dec_cmds_;
@@ -774,6 +836,8 @@ private:
     mutable std::mutex cost_mu_;
     StartCost last_cost_;
     SpscQueue<EngineEvent, 64> events_dec_;
+    SpscQueue<EngineEvent, 64> events_live_;
+    SpscQueue<LiveCmd, 8> live_cmds_;
     SpscQueue<LiveGap, 64> live_gaps_;
     SpscQueue<Mp3Index*, 16> built_;
     SpscQueue<EqSet*, 16> retired_;
@@ -790,7 +854,9 @@ private:
     pthread_t dec_thread_{};
     pthread_t out_thread_{};
     pthread_t mix_thread_{};
+    pthread_t live_thread_{};
     bool mix_started_ = false;
+    bool live_made_ = false;
     std::atomic<int> mix_want_{-1};
     std::atomic<int> filter_want_{-1};
     std::atomic<int> balance_want_{0};
@@ -854,9 +920,11 @@ private:
     uint32_t prime_busy_ = 0;
     uint32_t prime_done_ = 0;
     std::shared_ptr<StreamSource> prime_src_;
+    std::string prime_path_;
     uint32_t prime_begin_ms_ = 0;
     bool prime_dop_ = false;
     std::unique_ptr<Decoder> prime_dec_;
+    std::string prime_err_;
     std::atomic<uint32_t> primes_{0};
     std::atomic<uint32_t> primed_{0};
     std::atomic<bool> out_hold_{false};
@@ -874,6 +942,7 @@ private:
     static constexpr int kNoNice = INT32_MIN;
     std::atomic<int> dec_nice_{kNoNice};
     std::atomic<int> dec_first_{-1};
+    std::atomic<int> live_first_{-1};
     std::atomic<int> out_stack_{-1};
     std::atomic<uint32_t> xruns_{0};
     std::atomic<uint32_t> play_gen_{0};
@@ -935,12 +1004,54 @@ private:
     std::atomic<int> live_fd_{-1};
     std::atomic<int> live_use_{-1};
     std::atomic<uint32_t> live_splices_{0};
+    std::atomic<uint32_t> live_end_ack_{0};
+    std::atomic<uint32_t> live_gone_{0};
     std::atomic<uint32_t> live_in_fb_{4};
     static_assert(std::atomic<int>::is_always_lock_free);
     uint32_t live_frames() const
     {
         return live_put_.load(std::memory_order_acquire) - live_took_.load(std::memory_order_acquire);
     }
+
+    static constexpr uint32_t kMixCoefCap = 20480, kMixSpans = 16, kMixReleaseMs = 100, kConvEnded = 4;
+    struct MixSpan {
+        uint64_t from, to;
+    };
+    struct MixLane {
+        bool on = false, joined = false, wait = false, start = false, ramp_in = false, ended = false, lost = false;
+        bool pcm_live = false, hist = false, first = false, dly_post = false, cap_logged = false, tied = false;
+        bool l_paused = false, l_ramp_in = false, l_silent = false, end_due = false, l_head = false, l_late = false;
+        uint32_t tok = 0, gen = 0, rate = 0, consumed = 0, have = 0, conv = 0, t = 0, cap = 0, planned = 0;
+        uint32_t orate = 0, epoch = 0, pub = 0, splices = 0, end_gen = 0, end_why = 0, pre_ms = 0;
+        uint32_t nspan = 0, peak_l = 0, peak_v = 0, quiet_len = 0;
+        uint64_t settle_to = 0, prime_to = 0, end_at = 0, span_from = 0, clean_at = 0, gap_from = 0;
+        int32_t gain_l = kUnityGain, gain_v = kUnityGain, lim = kUnityGain;
+        int8_t eqb[kEqOuts] = {};
+        LiveParams lp{};
+        LiveServo servo;
+        LiveDelayEma dly;
+        MixSpan span[kMixSpans];
+    };
+    struct ConvTag {
+        uint32_t token = 0, rate = 0, word = 0;
+    };
+    Resampler& conv(uint32_t i) { return i == 1 ? conv_a_ : conv_b_; }
+    inline void mix_block(int32_t* w, uint32_t frames, uint32_t ch);
+
+    std::atomic<uint32_t> live_mix_tok_{0};
+    std::atomic<int32_t> gain_local_{kUnityGain};
+    std::atomic<int32_t> gain_live_{kUnityGain};
+    std::atomic<uint32_t> mix_word_{0};
+    std::atomic<uint32_t> conv_slot_{0};
+    std::atomic<uint32_t> conv_state_[2]{};
+    ConvTag conv_tag_[2];
+    Resampler conv_a_{kMixCoefCap, false, false, true};
+    Resampler conv_b_{kMixCoefCap, false, false, true};
+    SpscQueue<uint32_t, 2> conv_retire_;
+    int32_t* mix_in_ = nullptr;
+    int32_t* mix_out_ = nullptr;
+    int8_t eq_live_[kEqRates][kDsdClasses] = {};
+    MixLane mx_;
 };
 
 constexpr int32_t kXfadeGain = 2 * kUnityGain;

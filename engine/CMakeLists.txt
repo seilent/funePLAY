@@ -41,6 +41,7 @@ third(libogg ogg)
 third(tremor tremor)
 third(opus opus)
 third(opusfile opusfile)
+third(wavpack wv)
 third(MAC_SDK mac)
 third(libjpeg-turbo jpeg)
 
@@ -62,6 +63,11 @@ target_include_directories(fp_opus PRIVATE ${opus}/include ${opus}/celt ${opus}/
 third_lib(fp_opusfile ${opusfile})
 target_compile_definitions(fp_opusfile PRIVATE OP_FIXED_POINT OP_DISABLE_FLOAT_API OP_DISABLE_HTTP OP_HAVE_LRINTF)
 target_include_directories(fp_opusfile PRIVATE ${opusfile}/include ${opus}/include ${ogg}/include)
+
+third_lib(fp_wv ${wv})
+target_compile_definitions(fp_wv PRIVATE ENABLE_DSD)
+target_compile_options(fp_wv PRIVATE -fwrapv)
+target_include_directories(fp_wv PRIVATE ${wv}/include)
 
 set(mac_inc ${mac}/Source/Shared ${mac}/Source/MACLib)
 set(mac_def PLATFORM_LINUX)
@@ -127,13 +133,13 @@ list(APPEND own_src ${an}/usb/uac_desc.cpp ${an}/usb/uac_plan.cpp ${an}/usb/uac_
 
 add_library(funeset STATIC ${set_src} ${fo}/lib/jmemarena.c ${own_src} $<TARGET_OBJECTS:fp_alac>
     $<TARGET_OBJECTS:fp_ogg> $<TARGET_OBJECTS:fp_tremor> $<TARGET_OBJECTS:fp_opus> $<TARGET_OBJECTS:fp_opusfile>
-    $<TARGET_OBJECTS:fp_mac> $<TARGET_OBJECTS:fp_jpeg>)
+    $<TARGET_OBJECTS:fp_wv> $<TARGET_OBJECTS:fp_mac> $<TARGET_OBJECTS:fp_jpeg>)
 set_target_properties(funeset PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_compile_options(funeset PRIVATE ${base} -Wextra -Wno-missing-field-initializers)
 target_compile_definitions(funeset PUBLIC "FD_BOARD_HEADER=\"board_android.h\"" "FD_TOKENS_HEADER=\"tokens_android.h\"")
 target_include_directories(funeset PUBLIC ${an})
 target_include_directories(funeset PRIVATE ${fo}/audio/src ${dr} ${alac}/codec ${tremor} ${opusfile}/include
-    ${opus}/include ${ogg}/include)
+    ${opus}/include ${ogg}/include ${wv}/include)
 
 file(GLOB audio_src ${fo}/audio/src/*.cpp)
 set_source_files_properties(${audio_src} PROPERTIES COMPILE_OPTIONS -Wno-unused-parameter)
@@ -167,7 +173,7 @@ if(ANDROID)
     target_sources(funeset PRIVATE $<TARGET_OBJECTS:fp_usb>)
     target_sources(funeset PRIVATE ${an}/usb/libusb_io.cpp)
     set_property(SOURCE ${an}/usb/libusb_io.cpp APPEND PROPERTY INCLUDE_DIRECTORIES ${usb}/libusb)
-    foreach(t fp_alac fp_ogg fp_tremor fp_opus fp_opusfile fp_mac fp_jpeg fp_usb)
+    foreach(t fp_alac fp_ogg fp_tremor fp_opus fp_opusfile fp_wv fp_mac fp_jpeg fp_usb)
         target_compile_options(${t} PRIVATE ${hidden})
     endforeach()
     add_library(funeplayer SHARED ${an}/jni_core.cpp)

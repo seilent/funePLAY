@@ -1,0 +1,221 @@
+--- a/dr_flac.h
++++ b/dr_flac.h
+@@ -246,6 +246,9 @@
+ #elif defined(__arm__) || defined(_M_ARM) || defined(__arm64) || defined(__arm64__) || defined(__aarch64__) || defined(_M_ARM64) || defined(_M_ARM64EC)
+     #define DRFLAC_ARM
+ #endif
++#if defined(__mips__) && defined(__mips_isa_rev) && __mips_isa_rev >= 1 && !defined(DRFLAC_64BIT)
++    #define DRFLAC_MIPS_CLZ
++#endif
+ /* End Architecture Detection */
+ 
+ 
+@@ -1737,6 +1740,8 @@
+ 
+ #if defined(DRFLAC_HAS_LZCNT_INTRINSIC) && defined(DRFLAC_ARM) && (defined(__ARM_ARCH) && __ARM_ARCH >= 5)
+     drflac__gIsLZCNTSupported = DRFLAC_TRUE;
++#elif defined(DRFLAC_HAS_LZCNT_INTRINSIC) && defined(DRFLAC_MIPS_CLZ)
++    drflac__gIsLZCNTSupported = DRFLAC_TRUE;
+ #endif
+ }
+ #endif
+@@ -2009,6 +2014,9 @@
+ 
+ static DRFLAC_INLINE drflac_uint16 drflac_crc16_cache(drflac_uint16 crc, drflac_cache_t data)
+ {
++#if defined(DR_FLAC_CRC16_LINE32) && !defined(DRFLAC_64BIT)
++    return DR_FLAC_CRC16_LINE32(crc, data);
++#else
+ #ifdef DRFLAC_64BIT
+     crc = drflac_crc16_byte(crc, (drflac_uint8)((data >> 56) & 0xFF));
+     crc = drflac_crc16_byte(crc, (drflac_uint8)((data >> 48) & 0xFF));
+@@ -2021,6 +2029,7 @@
+     crc = drflac_crc16_byte(crc, (drflac_uint8)((data >>  0) & 0xFF));
+ 
+     return crc;
++#endif
+ }
+ 
+ static DRFLAC_INLINE drflac_uint16 drflac_crc16_bytes(drflac_uint16 crc, drflac_cache_t data, drflac_uint32 byteCount)
+@@ -2685,6 +2694,8 @@
+     /* Fast compile time check for ARM. */
+ #if defined(DRFLAC_HAS_LZCNT_INTRINSIC) && defined(DRFLAC_ARM) && (defined(__ARM_ARCH) && __ARM_ARCH >= 5)
+     return DRFLAC_TRUE;
++#elif defined(DRFLAC_HAS_LZCNT_INTRINSIC) && defined(DRFLAC_MIPS_CLZ)
++    return DRFLAC_TRUE;
+ #elif defined(__MRC__)
+     return DRFLAC_TRUE;
+ #else
+@@ -2765,6 +2776,15 @@
+ 
+                 return r;
+             }
++        #elif defined(DRFLAC_MIPS_CLZ)
++            {
++                drflac_uint32 r;
++                __asm__ __volatile__ (
++                    "clz %[out], %[in]" : [out]"=r"(r) : [in]"r"(x)
++                );
++
++                return r;
++            }
+         #else
+             if (x == 0) {
+                 return sizeof(x)*8;
+@@ -3646,7 +3666,6 @@
+ 
+ static drflac_bool32 drflac__decode_samples_with_residual__rice__scalar_zeroorder(drflac_bs* bs, drflac_uint32 bitsPerSample, drflac_uint32 count, drflac_uint8 riceParam, drflac_uint32 order, drflac_int32 shift, const drflac_int32* coefficients, drflac_int32* pSamplesOut)
+ {
+-    drflac_uint32 t[2] = {0x00000000, 0xFFFFFFFF};
+     drflac_uint32 zeroCountPart0;
+     drflac_uint32 riceParamPart0;
+     drflac_uint32 riceParamMask;
+@@ -3672,7 +3691,7 @@
+         /* Rice reconstruction. */
+         riceParamPart0 &= riceParamMask;
+         riceParamPart0 |= (zeroCountPart0 << riceParam);
+-        riceParamPart0  = (riceParamPart0 >> 1) ^ t[riceParamPart0 & 0x01];
++        riceParamPart0  = (riceParamPart0 >> 1) ^ -(riceParamPart0 & 0x01);
+ 
+         pSamplesOut[i] = riceParamPart0;
+ 
+@@ -3682,9 +3701,53 @@
+     return DRFLAC_TRUE;
+ }
+ 
++static DRFLAC_INLINE drflac_bool32 drflac__decode_samples_with_residual__rice__scalar_64(drflac_bs* bs, drflac_uint8 riceParam, drflac_uint32 riceParamMask, drflac_uint32 lpcOrder, drflac_int32 lpcShift, const drflac_int32* coefficients, drflac_int32* pSamplesOut, const drflac_int32* pSamplesOutEnd)
++{
++    drflac_uint32 zeroCountPart0 = 0;
++    drflac_uint32 zeroCountPart1 = 0;
++    drflac_uint32 zeroCountPart2 = 0;
++    drflac_uint32 zeroCountPart3 = 0;
++    drflac_uint32 riceParamPart0 = 0;
++    drflac_uint32 riceParamPart1 = 0;
++    drflac_uint32 riceParamPart2 = 0;
++    drflac_uint32 riceParamPart3 = 0;
++
++    while (pSamplesOut < pSamplesOutEnd) {
++        if (!drflac__read_rice_parts_x1(bs, riceParam, &zeroCountPart0, &riceParamPart0) ||
++            !drflac__read_rice_parts_x1(bs, riceParam, &zeroCountPart1, &riceParamPart1) ||
++            !drflac__read_rice_parts_x1(bs, riceParam, &zeroCountPart2, &riceParamPart2) ||
++            !drflac__read_rice_parts_x1(bs, riceParam, &zeroCountPart3, &riceParamPart3)) {
++            return DRFLAC_FALSE;
++        }
++
++        riceParamPart0 &= riceParamMask;
++        riceParamPart1 &= riceParamMask;
++        riceParamPart2 &= riceParamMask;
++        riceParamPart3 &= riceParamMask;
++
++        riceParamPart0 |= (zeroCountPart0 << riceParam);
++        riceParamPart1 |= (zeroCountPart1 << riceParam);
++        riceParamPart2 |= (zeroCountPart2 << riceParam);
++        riceParamPart3 |= (zeroCountPart3 << riceParam);
++
++        riceParamPart0  = (riceParamPart0 >> 1) ^ -(riceParamPart0 & 0x01);
++        riceParamPart1  = (riceParamPart1 >> 1) ^ -(riceParamPart1 & 0x01);
++        riceParamPart2  = (riceParamPart2 >> 1) ^ -(riceParamPart2 & 0x01);
++        riceParamPart3  = (riceParamPart3 >> 1) ^ -(riceParamPart3 & 0x01);
++
++        pSamplesOut[0] = riceParamPart0 + drflac__calculate_prediction_64(lpcOrder, lpcShift, coefficients, pSamplesOut + 0);
++        pSamplesOut[1] = riceParamPart1 + drflac__calculate_prediction_64(lpcOrder, lpcShift, coefficients, pSamplesOut + 1);
++        pSamplesOut[2] = riceParamPart2 + drflac__calculate_prediction_64(lpcOrder, lpcShift, coefficients, pSamplesOut + 2);
++        pSamplesOut[3] = riceParamPart3 + drflac__calculate_prediction_64(lpcOrder, lpcShift, coefficients, pSamplesOut + 3);
++
++        pSamplesOut += 4;
++    }
++
++    return DRFLAC_TRUE;
++}
++
+ static drflac_bool32 drflac__decode_samples_with_residual__rice__scalar(drflac_bs* bs, drflac_uint32 bitsPerSample, drflac_uint32 count, drflac_uint8 riceParam, drflac_uint32 lpcOrder, drflac_int32 lpcShift, drflac_uint32 lpcPrecision, const drflac_int32* coefficients, drflac_int32* pSamplesOut)
+ {
+-    drflac_uint32 t[2] = {0x00000000, 0xFFFFFFFF};
+     drflac_uint32 zeroCountPart0 = 0;
+     drflac_uint32 zeroCountPart1 = 0;
+     drflac_uint32 zeroCountPart2 = 0;
+@@ -3708,40 +3771,28 @@
+     pSamplesOutEnd = pSamplesOut + (count & ~3);
+ 
+     if (drflac__use_64_bit_prediction(bitsPerSample, lpcOrder, lpcPrecision)) {
+-        while (pSamplesOut < pSamplesOutEnd) {
+-            /*
+-            Rice extraction. It's faster to do this one at a time against local variables than it is to use the x4 version
+-            against an array. Not sure why, but perhaps it's making more efficient use of registers?
+-            */
+-            if (!drflac__read_rice_parts_x1(bs, riceParam, &zeroCountPart0, &riceParamPart0) ||
+-                !drflac__read_rice_parts_x1(bs, riceParam, &zeroCountPart1, &riceParamPart1) ||
+-                !drflac__read_rice_parts_x1(bs, riceParam, &zeroCountPart2, &riceParamPart2) ||
+-                !drflac__read_rice_parts_x1(bs, riceParam, &zeroCountPart3, &riceParamPart3)) {
+-                return DRFLAC_FALSE;
+-            }
+-
+-            riceParamPart0 &= riceParamMask;
+-            riceParamPart1 &= riceParamMask;
+-            riceParamPart2 &= riceParamMask;
+-            riceParamPart3 &= riceParamMask;
++        drflac_bool32 ok;
+ 
+-            riceParamPart0 |= (zeroCountPart0 << riceParam);
+-            riceParamPart1 |= (zeroCountPart1 << riceParam);
+-            riceParamPart2 |= (zeroCountPart2 << riceParam);
+-            riceParamPart3 |= (zeroCountPart3 << riceParam);
+-
+-            riceParamPart0  = (riceParamPart0 >> 1) ^ t[riceParamPart0 & 0x01];
+-            riceParamPart1  = (riceParamPart1 >> 1) ^ t[riceParamPart1 & 0x01];
+-            riceParamPart2  = (riceParamPart2 >> 1) ^ t[riceParamPart2 & 0x01];
+-            riceParamPart3  = (riceParamPart3 >> 1) ^ t[riceParamPart3 & 0x01];
+-
+-            pSamplesOut[0] = riceParamPart0 + drflac__calculate_prediction_64(lpcOrder, lpcShift, coefficients, pSamplesOut + 0);
+-            pSamplesOut[1] = riceParamPart1 + drflac__calculate_prediction_64(lpcOrder, lpcShift, coefficients, pSamplesOut + 1);
+-            pSamplesOut[2] = riceParamPart2 + drflac__calculate_prediction_64(lpcOrder, lpcShift, coefficients, pSamplesOut + 2);
+-            pSamplesOut[3] = riceParamPart3 + drflac__calculate_prediction_64(lpcOrder, lpcShift, coefficients, pSamplesOut + 3);
+-
+-            pSamplesOut += 4;
++        switch (lpcOrder) {
++        case  1: ok = drflac__decode_samples_with_residual__rice__scalar_64(bs, riceParam, riceParamMask, 1, lpcShift, coefficients, pSamplesOut, pSamplesOutEnd); break;
++        case  2: ok = drflac__decode_samples_with_residual__rice__scalar_64(bs, riceParam, riceParamMask, 2, lpcShift, coefficients, pSamplesOut, pSamplesOutEnd); break;
++        case  3: ok = drflac__decode_samples_with_residual__rice__scalar_64(bs, riceParam, riceParamMask, 3, lpcShift, coefficients, pSamplesOut, pSamplesOutEnd); break;
++        case  4: ok = drflac__decode_samples_with_residual__rice__scalar_64(bs, riceParam, riceParamMask, 4, lpcShift, coefficients, pSamplesOut, pSamplesOutEnd); break;
++        case  5: ok = drflac__decode_samples_with_residual__rice__scalar_64(bs, riceParam, riceParamMask, 5, lpcShift, coefficients, pSamplesOut, pSamplesOutEnd); break;
++        case  6: ok = drflac__decode_samples_with_residual__rice__scalar_64(bs, riceParam, riceParamMask, 6, lpcShift, coefficients, pSamplesOut, pSamplesOutEnd); break;
++        case  7: ok = drflac__decode_samples_with_residual__rice__scalar_64(bs, riceParam, riceParamMask, 7, lpcShift, coefficients, pSamplesOut, pSamplesOutEnd); break;
++        case  8: ok = drflac__decode_samples_with_residual__rice__scalar_64(bs, riceParam, riceParamMask, 8, lpcShift, coefficients, pSamplesOut, pSamplesOutEnd); break;
++        case  9: ok = drflac__decode_samples_with_residual__rice__scalar_64(bs, riceParam, riceParamMask, 9, lpcShift, coefficients, pSamplesOut, pSamplesOutEnd); break;
++        case 10: ok = drflac__decode_samples_with_residual__rice__scalar_64(bs, riceParam, riceParamMask, 10, lpcShift, coefficients, pSamplesOut, pSamplesOutEnd); break;
++        case 11: ok = drflac__decode_samples_with_residual__rice__scalar_64(bs, riceParam, riceParamMask, 11, lpcShift, coefficients, pSamplesOut, pSamplesOutEnd); break;
++        case 12: ok = drflac__decode_samples_with_residual__rice__scalar_64(bs, riceParam, riceParamMask, 12, lpcShift, coefficients, pSamplesOut, pSamplesOutEnd); break;
++        default: ok = drflac__decode_samples_with_residual__rice__scalar_64(bs, riceParam, riceParamMask, lpcOrder, lpcShift, coefficients, pSamplesOut, pSamplesOutEnd); break;
+         }
++        if (!ok) {
++            return DRFLAC_FALSE;
++        }
++
++        pSamplesOut += count & ~3;
+     } else {
+         while (pSamplesOut < pSamplesOutEnd) {
+             if (!drflac__read_rice_parts_x1(bs, riceParam, &zeroCountPart0, &riceParamPart0) ||
+@@ -3761,10 +3812,10 @@
+             riceParamPart2 |= (zeroCountPart2 << riceParam);
+             riceParamPart3 |= (zeroCountPart3 << riceParam);
+ 
+-            riceParamPart0  = (riceParamPart0 >> 1) ^ t[riceParamPart0 & 0x01];
+-            riceParamPart1  = (riceParamPart1 >> 1) ^ t[riceParamPart1 & 0x01];
+-            riceParamPart2  = (riceParamPart2 >> 1) ^ t[riceParamPart2 & 0x01];
+-            riceParamPart3  = (riceParamPart3 >> 1) ^ t[riceParamPart3 & 0x01];
++            riceParamPart0  = (riceParamPart0 >> 1) ^ -(riceParamPart0 & 0x01);
++            riceParamPart1  = (riceParamPart1 >> 1) ^ -(riceParamPart1 & 0x01);
++            riceParamPart2  = (riceParamPart2 >> 1) ^ -(riceParamPart2 & 0x01);
++            riceParamPart3  = (riceParamPart3 >> 1) ^ -(riceParamPart3 & 0x01);
+ 
+             pSamplesOut[0] = riceParamPart0 + drflac__calculate_prediction_32(lpcOrder, lpcShift, coefficients, pSamplesOut + 0);
+             pSamplesOut[1] = riceParamPart1 + drflac__calculate_prediction_32(lpcOrder, lpcShift, coefficients, pSamplesOut + 1);
+@@ -3785,7 +3836,7 @@
+         /* Rice reconstruction. */
+         riceParamPart0 &= riceParamMask;
+         riceParamPart0 |= (zeroCountPart0 << riceParam);
+-        riceParamPart0  = (riceParamPart0 >> 1) ^ t[riceParamPart0 & 0x01];
++        riceParamPart0  = (riceParamPart0 >> 1) ^ -(riceParamPart0 & 0x01);
+         /*riceParamPart0  = (riceParamPart0 >> 1) ^ (~(riceParamPart0 & 0x01) + 1);*/
+ 
+         /* Sample reconstruction. */

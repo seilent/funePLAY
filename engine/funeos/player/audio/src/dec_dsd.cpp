@@ -903,6 +903,16 @@ private:
 };
 
 
+std::unique_ptr<Decoder> dsd_core(bool dop, DsdProbe* probe, const DsdHead& h)
+{
+    bool use = dop && dop_rate(h.dsd_rate);
+    bool wide = offsets(use ? 2 : dsd_rate_ratio(h.dsd_rate) * dsd_decim(h.dsd_rate), use);
+    if constexpr (kOffsets)
+        if (wide)
+            return std::unique_ptr<Decoder>(new DsdCore<uint16_t>(dop, probe, h));
+    return std::unique_ptr<Decoder>(new DsdCore<uint8_t>(dop, probe, h));
+}
+
 class DsdDecoder : public Decoder {
 public:
     DsdDecoder(bool dop, DsdProbe* probe) : probe_(probe), want_dop_(dop) {}
@@ -918,15 +928,7 @@ public:
                                           : fail(err, "dsd header");
         if (!ok)
             return false;
-        uint32_t k = dsd_rate_ratio(h.dsd_rate);
-        bool dop = want_dop_ && dop_rate(h.dsd_rate);
-        uint32_t step = dop ? 2 : k * dsd_decim(h.dsd_rate);
-        bool wide = offsets(step, dop);
-        if constexpr (kOffsets)
-            if (wide)
-                core_.reset(new DsdCore<uint16_t>(want_dop_, probe_, h));
-        if (!wide)
-            core_.reset(new DsdCore<uint8_t>(want_dop_, probe_, h));
+        core_ = dsd_core(want_dop_, probe_, h);
         if (!core_->open(src, err))
             return false;
         fmt_ = core_->format();
@@ -948,6 +950,15 @@ private:
 std::unique_ptr<Decoder> make_dsd(bool dop, DsdProbe* probe)
 {
     return std::unique_ptr<Decoder>(new DsdDecoder(dop, probe));
+}
+
+std::unique_ptr<Decoder> make_dsd_stream(bool dop, uint32_t channels, uint32_t dsd_rate, uint64_t bytes)
+{
+    DsdHead h;
+    h.channels = channels;
+    h.dsd_rate = dsd_rate;
+    h.bytes = bytes;
+    return dsd_core(dop, nullptr, h);
 }
 
 }

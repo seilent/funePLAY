@@ -9,10 +9,12 @@
 #include <unordered_map>
 #include <vector>
 
+#include "../core/plat.h"
 #include "folders.h"
 #include "artkeys.h"
 #include "cards.h"
 #include "index.h"
+#include "logseam.h"
 #include "persist.h"
 #include "playlists.h"
 #include "scan.h"
@@ -119,8 +121,9 @@ public:
     bool start(const ScanOptions& o, Persist* persist, bool scan_now, bool cards = false);
     void stop();
     uint32_t rescan(bool confirm = false);
+    uint32_t rescan_sourceless();
     uint32_t rebuild();
-    void rescan_paths(const std::vector<std::string>& paths);
+    void rescan_paths(const std::vector<std::string>& paths, const std::vector<LogBy>& by = {});
     uint32_t requested() const;
     uint32_t scan_done() const;
     ScanStatus scan_status() const;
@@ -139,7 +142,7 @@ public:
     const std::string& card_data_dir() const { return dir_; }
     bool held() const { return holding_.load() && ack_.load() == gen_.load(); }
     pid_t tid() const { return tid_.load(); }
-    int event_fd() const { return efd_; }
+    int event_fd() const { return plat::wake_fd(efd_); }
     std::shared_ptr<const Snapshot> take(std::vector<uint32_t>* newest = nullptr,
                                          std::shared_ptr<const Folders>* folders = nullptr,
                                          AlbumMoves* moves = nullptr,
@@ -156,6 +159,8 @@ public:
     int found() const { return found_.load(); }
     ScanStats last() const;
     std::function<CardPin(const std::string&, const CardId&, std::function<void(const CardPin&)>)> card_pin;
+    LogSeam log_seam;
+    std::function<void()> on_scanned;
 
 private:
     void run();
@@ -203,6 +208,8 @@ private:
     uint32_t raw_fails_ = 0;
     uint32_t rebuilding_ = 0;
     std::vector<std::string> touched_;
+    LogHint touched_by_;
+    bool sourceless_ = false;
     bool cards_ = false, card_want_ = false, mount_want_ = false, touching_ = false, scan_ok_ = true;
     CardReq req_;
     std::string names_;
@@ -224,7 +231,7 @@ private:
     std::atomic<uint32_t> gen_{0}, ack_{0};
     std::atomic<pid_t> tid_{0};
     bool boot_ = true;
-    int efd_ = -1;
+    plat::WakeFd efd_ = plat::kNoWake;
 };
 
 }

@@ -3163,6 +3163,7 @@ void Core::on_event(const fa::EngineEvent& ev)
     }
     case fa::EngineEvent::LiveEnded:
     case fa::EngineEvent::LiveDelay:
+    case fa::EngineEvent::LaneEnded:
         break;
     case fa::EngineEvent::SinkLost:
         session_.lost(ev.delay);

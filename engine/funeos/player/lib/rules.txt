@@ -1,5 +1,6 @@
 cue.cpp
 cue.h
+flacseek.h
 index.cpp
 index.h
 kana.h

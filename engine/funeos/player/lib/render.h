@@ -25,6 +25,7 @@ struct JpegInfo {
 };
 
 bool jpeg_check(int fd, int w, int h, Arena& hdr, JpegInfo& out);
+bool jpeg_check(const uint8_t* p, size_t n, Arena& hdr, JpegInfo& out);
 
 enum class Render { Ok, Cut, Refused, Failed, Capped, Io };
 

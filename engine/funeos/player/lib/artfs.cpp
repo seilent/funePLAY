@@ -21,9 +21,10 @@ public:
         return read_file(path, out, cap);
     }
 
-    bool write_atomic(const std::string& path, const void* data, size_t n, mode_t mode) override
+    bool write_atomic(const std::string& path, const void* data, size_t n, mode_t mode, WriteForm form,
+                      bool* landed) override
     {
-        return fd::write_atomic(path, data, n, path + ".tmp", mode);
+        return fd::write_atomic(path, data, n, path + ".tmp", mode, form, landed);
     }
 
     bool replace(const std::string& from, const std::string& to) override
@@ -74,9 +75,16 @@ public:
 
     bool sync_dir(const std::string& path) override { return fsync_dir(path); }
 
+    bool sync_file(const std::string& path) override { return fsync_file(AT_FDCWD, path); }
+
     int open_rw(const std::string& path, bool trunc) override
     {
         return ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | (trunc ? O_TRUNC : 0), 0644);
+    }
+
+    int open_new(const std::string& path) override
+    {
+        return ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
     }
 };
 

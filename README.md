@@ -73,7 +73,7 @@ Swipe the cover for the next or previous song, and swipe up from the bottom for 
 <tr><td align="center"><img src="media/settings.png" width="240"><br>Settings</td></tr>
 </table>
 
-- FLAC, ALAC, AAC, MP3, WAV, AIFF, APE, Ogg Vorbis, Opus, DSF and DFF, and CUE sheets
+- FLAC, ALAC, AAC, MP3, WAV, AIFF, APE, WavPack, Ogg Vorbis, Opus, DSF and DFF, and CUE sheets
 - Output at the track's own sample rate
 - USB DAC output through the app's own USB driver: Settings > OUTPUT > OUTPUT > usb direct
 - DSD over USB as DoP, per DAC: Settings > OUTPUT > DSD OUTPUT

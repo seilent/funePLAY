@@ -4,7 +4,6 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
-#include <ctime>
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -95,23 +94,6 @@ uint32_t side_crc(PlayEntry e)
     uint32_t crc;
     memcpy(&crc, r.data() + r.size() - 4, 4);
     return crc;
-}
-
-uint64_t random_id()
-{
-    uint64_t v = 0;
-    int fd = ::open("/dev/urandom", O_RDONLY | O_CLOEXEC);
-    if (fd >= 0) {
-        if (::read(fd, &v, sizeof v) != (ssize_t)sizeof v)
-            v = 0;
-        ::close(fd);
-    }
-    if (!v) {
-        timespec t;
-        clock_gettime(CLOCK_REALTIME, &t);
-        v = hash64(std::to_string(t.tv_sec) + "." + std::to_string(t.tv_nsec), (uint64_t)getpid());
-    }
-    return v ? v : 1;
 }
 
 bool rx_len_ok(int64_t dur) { return play_len_ok(dur) && dur <= kRxLenMax; }
@@ -205,9 +187,12 @@ void PlayLog::attach(Persist* p, const std::string& path, const char* name)
     name_ = name;
 }
 
-void PlayLog::new_log()
+bool PlayLog::new_log()
 {
-    id_ = random_id();
+    uint64_t id;
+    if (!urandom_read(&id, sizeof id))
+        return false;
+    id_ = id ? id : 1;
     next_ = 1;
     entries_.clear();
     edits_++;
@@ -215,6 +200,7 @@ void PlayLog::new_log()
     dirty_->store(true);
     durable_->store(0);
     want_rewrite();
+    return true;
 }
 
 void PlayLog::load()
@@ -249,12 +235,16 @@ void PlayLog::load()
         }
     }
     if (!head) {
-        if (have)
-            fprintf(stderr, "funeos: %s header bad, a new log starts\n", name_.c_str());
         zone_known_ = false;
         zone_ = 0;
         meta_.clear();
-        new_log();
+        if (!new_log()) {
+            id_ = 0;
+            fprintf(stderr, "funeos: %s not started, no random bytes, plays are not logged\n", name_.c_str());
+            return;
+        }
+        if (have)
+            fprintf(stderr, "funeos: %s header bad, a new log starts\n", name_.c_str());
         bytes_ = header().size();
         return;
     }
@@ -275,7 +265,7 @@ void PlayLog::load()
     }
     edits_++;
     load_side();
-    next_ = std::max(next, low);
+    next_ = std::max(next, low) + (uint32_t)((in.size() - at) / play_record(PlayEntry()).size());
     durable_->store(next_ - 1);
     if (at != in.size()) {
         fprintf(stderr, "funeos: %s cut at byte %zu of %zu, %zu entries kept\n", name_.c_str(), at, in.size(),
@@ -393,6 +383,8 @@ void PlayLog::cap()
 
 uint32_t PlayLog::append(PlayEntry e)
 {
+    if (!id_)
+        return 0;
     e.seq = next_++;
     e.stamp = 0;
     std::vector<uint8_t> rec = play_record(e);
@@ -435,6 +427,8 @@ uint32_t PlayLog::append(PlayEntry e)
 
 void PlayLog::tick(int64_t now)
 {
+    if (!id_)
+        return;
     if (job_ && (!persist_ || persist_->done_below() > job_)) {
         job_ = 0;
         if (ok_->load()) {
@@ -499,6 +493,8 @@ void PlayLog::tick(int64_t now)
 
 int64_t PlayLog::due(int64_t now) const
 {
+    if (!id_)
+        return -1;
     if (job_)
         return now + kJobPollMs;
     if (want_ || dirty_->load())

@@ -1,7 +1,9 @@
 #include <algorithm>
 #include <atomic>
+#include <climits>
 #include <cstring>
 #include <vector>
+#include "../../lib/flacseek.h"
 #include "decoder.h"
 
 extern "C" {
@@ -51,9 +53,9 @@ public:
         size_ = uint64_t(std::max<int64_t>(0, src->size()));
         uint8_t h[10] = {};
         uint32_t junk = 0;
-        for (int k = 0; k < 8 && src->pread(h, sizeof h, junk) == int64_t(sizeof h); k++) {
+        for (int k = 0; k < fd::kFlacId3Tags && src->pread(h, sizeof h, junk) == int64_t(sizeof h); k++) {
             uint32_t n = id3_size(h);
-            if (!n || uint64_t(junk) + n >= size_)
+            if (!n || uint64_t(junk) + n >= size_ || uint64_t(junk) + n > uint64_t(INT_MAX))
                 break;
             junk += n;
         }

@@ -52,7 +52,7 @@ uint32_t q27_out(const int32_t* q27, uint32_t frames, OutFormat f, int32_t gain,
     return n * 4;
 }
 
-RateStage::RateStage()
+RateStage::RateStage(uint32_t coef_cap) : rs_(coef_cap, true)
 {
     q27_ = new int32_t[kStageChunk * 2];
     res_ = new int32_t[kStageOut * 2];
@@ -69,7 +69,7 @@ RateStage::~RateStage()
 bool RateStage::setup(uint32_t in_rate, uint32_t out_rate)
 {
     lock_err_ = 0;
-    if (!fits(in_rate, out_rate))
+    if (!Resampler::fits(in_rate, out_rate, rs_.cap()))
         return false;
     if (!rs_.coef() || !rs_.buf()) {
         lock_err_ = ENOMEM;

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <unistd.h>
 
 #include "../board/board.h"
@@ -11,7 +12,7 @@
 
 namespace fd::mem {
 
-enum class Class : int { None, Decode, Tiles, Rings };
+enum class Class : int { None, Decode, Tiles, Rings, Glyphs, Search };
 enum class Count : int { TileHits, TileMisses, PendingFrames, Bursts, BurstBytes, Kinds };
 
 constexpr int kSlots = 32;
@@ -93,7 +94,7 @@ inline bool over_cap()
     return false;
 }
 
-constexpr size_t statics() { return board::kMem.glyphs + board::kMem.glyphs_scaled + board::kMem.search_bytes; }
+inline size_t statics() { return live(Class::Glyphs) + live(Class::Search); }
 
 inline size_t charge() { return live(Class::Decode) + live(Class::Tiles) + live(Class::Rings) + statics(); }
 
@@ -111,8 +112,11 @@ inline void frame()
 
 inline std::atomic<long> g_anon{-1}, g_swap{0};
 inline int g_beats = 0, g_shadow_over = 0;
-inline bool g_shadow_said = false, g_safe_said = false, g_fill = false, g_filling = false;
+inline bool g_shadow_said = false, g_safe_said = false;
+#if FD_DEVCTL
+inline bool g_fill = false, g_filling = false;
 inline int64_t g_fill_at = 0;
+#endif
 inline std::atomic<size_t> g_decode_peak{0}, g_decode_cap{0};
 
 inline void decode_peak(size_t bytes, size_t cap)
@@ -187,16 +191,50 @@ inline long available_kb(const char* meminfo, bool* estimate = nullptr)
     return avail > 0 ? avail : 0;
 }
 
-inline void start_line(long mem_total_kb)
+inline bool anon_swap_kb(const std::string& proc, long* anon, long* swap)
+{
+    long size, resident, shared;
+    FILE* f = fopen((proc + "/statm").c_str(), "r");
+    if (!f)
+        return false;
+    int n = fscanf(f, "%ld %ld %ld", &size, &resident, &shared);
+    fclose(f);
+    if (n != 3 || resident < shared)
+        return false;
+    *anon = (resident - shared) * (sysconf(_SC_PAGESIZE) / 1024);
+    *swap = 0;
+    f = fopen((proc + "/status").c_str(), "r");
+    if (!f)
+        return false;
+    char line[256];
+    while (fgets(line, sizeof line, f))
+        if (sscanf(line, "VmSwap: %ld", swap) == 1)
+            break;
+    fclose(f);
+    return true;
+}
+
+inline void start_line(const char* meminfo)
 {
     const board::MemBudget& m = board::kMem;
+    const char* const keys[] = {"MemTotal:", "CmaTotal:"};
+    long kb[2] = {-1, -1}, u = m.ram_kb - board::kCmaKb;
+    meminfo_kbs(meminfo, keys, kb, board::kCmaKb > 0 ? 2 : 1);
     log_info("funeos: mem budget gate %s, total %ld kB, net %ld kB, tiles %zu, glyphs %zu and %zu, search %zu of %zu "
              "bytes, prefetch %zu, ram %ld kB, MemTotal %ld kB\n",
              m.gate == board::GateMode::Net ? "net" : "total", m.gate_total_kb, m.gate_net_kb, m.tiles, m.glyphs,
-             m.glyphs_scaled, m.search, m.search_bytes, m.prefetch, m.ram_kb, mem_total_kb);
-    if (mem_total_kb >= 0 && mem_total_kb < m.ram_kb)
-        fprintf(stderr, "funeos: mem MemTotal %ld kB under the %ld kB this board is sized for\n", mem_total_kb,
-                m.ram_kb);
+             m.glyphs_scaled, m.search, m.search_bytes, m.prefetch, m.ram_kb, kb[0]);
+    if (board::kCmaKb <= 0) {
+        if (kb[0] >= 0 && kb[0] < m.ram_kb)
+            fprintf(stderr, "funeos: mem MemTotal %ld kB under the %ld kB this board is sized for\n", kb[0], m.ram_kb);
+    } else if (kb[0] < 0 || kb[1] < 0) {
+        fprintf(stderr, "funeos: mem no %s in %s, this build is sized for %ld kB of MemTotal less CmaTotal\n",
+                kb[0] < 0 ? "MemTotal" : "CmaTotal", meminfo, u);
+    } else if (kb[0] - kb[1] < u) {
+        fprintf(stderr,
+                "funeos: mem MemTotal %ld kB less CmaTotal %ld kB is under the %ld kB this build is sized for\n",
+                kb[0], kb[1], u);
+    }
 }
 
 inline bool ten_s_beat() { return ++g_beats % 5 == 0; }

@@ -57,6 +57,29 @@ int32_t fold(const int32_t* c, const int32_t* x, uint32_t h)
     return clamp32(a >> 30);
 }
 
+int32_t half_row(const int32_t* c, const int32_t* x)
+{
+    int64_t a = int64_t(1) << 29;
+    a += int64_t(c[0]) * (x[0] + x[124]);
+    a += int64_t(c[2]) * (x[4] + x[120]);
+    a += int64_t(c[4]) * (x[8] + x[116]);
+    a += int64_t(c[6]) * (x[12] + x[112]);
+    a += int64_t(c[8]) * (x[16] + x[108]);
+    a += int64_t(c[10]) * (x[20] + x[104]);
+    a += int64_t(c[12]) * (x[24] + x[100]);
+    a += int64_t(c[14]) * (x[28] + x[96]);
+    a += int64_t(c[16]) * (x[32] + x[92]);
+    a += int64_t(c[18]) * (x[36] + x[88]);
+    a += int64_t(c[20]) * (x[40] + x[84]);
+    a += int64_t(c[22]) * (x[44] + x[80]);
+    a += int64_t(c[24]) * (x[48] + x[76]);
+    a += int64_t(c[26]) * (x[52] + x[72]);
+    a += int64_t(c[28]) * (x[56] + x[68]);
+    a += int64_t(c[30]) * (x[60] + x[64]);
+    a += int64_t(c[31]) * x[62];
+    return clamp32(a >> 30);
+}
+
 void plan(uint32_t in_rate, uint32_t out_rate, uint32_t& l, uint32_t& m, uint32_t& taps)
 {
     uint32_t g = gcd(in_rate, out_rate);
@@ -203,6 +226,15 @@ bool Resampler::setup(uint32_t in_rate, uint32_t out_rate)
     return true;
 }
 
+bool Resampler::steps(uint32_t& out, uint32_t& in) const
+{
+    if (!active_ || servo_)
+        return false;
+    out = den_;
+    in = step_q_ * den_ + step_r_;
+    return true;
+}
+
 bool Resampler::setup_servo(uint32_t rate)
 {
     if ((kRsServoPhases + 1) * kRsServoTaps > cap_)
@@ -282,8 +314,53 @@ uint32_t Resampler::commit(uint32_t frames, int32_t* out, uint32_t cap)
     return made;
 }
 
+uint32_t Resampler::preview(uint32_t frames, int32_t* out, uint32_t cap)
+{
+    if (!active_)
+        return 0;
+    uint32_t have = have_, pos = pos_, frac = frac_;
+    have_ += frames;
+    uint32_t made = produce(out, cap, UINT32_MAX);
+    have_ = have;
+    pos_ = pos;
+    frac_ = frac;
+    return made;
+}
+
+uint32_t Resampler::held_peak() const
+{
+    if (!active_)
+        return 0;
+    uint32_t top = 0;
+    for (uint32_t i = (pos_ - (taps_ / 2 - 1)) * 2; i < have_ * 2; i++)
+        top = std::max(top, uint32_t(buf_[i] < 0 ? -int64_t(buf_[i]) : int64_t(buf_[i])));
+    return top;
+}
+
+uint32_t Resampler::produce_half(int32_t* out, uint32_t cap, uint32_t end)
+{
+    const int32_t* c = coef_;
+    const int32_t* b = buf_;
+    const uint32_t have = have_, step = step_q_;
+    const bool sig = sig_;
+    uint32_t pos = pos_, made = 0;
+    while (pos + 32 < have && pos < end && made < cap) {
+        const int32_t* x = b + size_t(pos - 31) * 2;
+        int32_t l = half_row(c, x);
+        int32_t r = half_row(c, x + 1);
+        out[2 * made] = sig ? clamp_sig(l) : l;
+        out[2 * made + 1] = sig ? clamp_sig(r) : r;
+        made++;
+        pos += step;
+    }
+    pos_ = pos;
+    return made;
+}
+
 uint32_t Resampler::produce(int32_t* out, uint32_t cap, uint32_t end)
 {
+    if (half_ && taps_ == 64)
+        return produce_half(out, cap, end);
     uint32_t made = 0;
     const uint32_t t = taps_, back = t / 2 - 1;
     while (pos_ + t / 2 < have_ && pos_ < end && made < cap) {

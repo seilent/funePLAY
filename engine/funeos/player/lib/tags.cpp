@@ -11,6 +11,8 @@
 #include <unistd.h>
 #include <unordered_map>
 
+#include "../audio/src/dsdrate.h"
+#include "flacseek.h"
 #include "index.h"
 #include "ogg.h"
 #include "util.h"
@@ -20,13 +22,16 @@ namespace fd {
 namespace {
 
 constexpr size_t kTextCap = 256 * 1024;
+constexpr char kPictureKey[] = "METADATA_BLOCK_PICTURE=";
+constexpr size_t kPictureKeyLen = sizeof kPictureKey - 1;
 constexpr size_t kChapIdCap = 64, kTocCap = 64, kChapHead = 1024;
 constexpr uint64_t kSyncScan = 64 * 1024;
+constexpr uint64_t kWvWalk = 4 * 1024 * 1024, kWvSub = 64 * 1024;
 
 const char* kGenres[] = {"Blues", "Classic Rock", "Country", "Dance", "Disco", "Funk", "Grunge", "Hip-Hop", "Jazz",
     "Metal", "New Age", "Oldies", "Other", "Pop", "R&B", "Rap", "Reggae", "Rock", "Techno", "Industrial", "Alternative",
     "Ska", "Death Metal", "Pranks", "Soundtrack", "Euro-Techno", "Ambient", "Trip-Hop", "Vocal", "Jazz+Funk", "Fusion",
-    "Trance", "Classical", "Instrumental", "Acid", "House", "Game", "Sound Clip", "Gospel", "Noise", "AlternRock",
+    "Trance", "Classical", "Instrumental", "Acid", "House", "Game", "Sound Clip", "Gospel", "Noise", "Alternative Rock",
     "Bass", "Soul", "Punk", "Space", "Meditative", "Instrumental Pop", "Instrumental Rock", "Ethnic", "Gothic",
     "Darkwave", "Techno-Industrial", "Electronic", "Pop-Folk", "Eurodance", "Dream", "Southern Rock", "Comedy", "Cult",
     "Gangsta", "Top 40", "Christian Rap", "Pop/Funk", "Jungle", "Native American", "Cabaret", "New Wave",
@@ -454,6 +459,7 @@ void vorbis_block(Get& get, uint64_t n, Fields& f)
     q += 4;
     std::string kv;
     char key[15];
+    char pk[kPictureKeyLen] = {};
     for (uint32_t i = 0; i < count && q + 4 <= n && get(q, w, 4); i++) {
         uint64_t cl = le32(w);
         q += 4;
@@ -464,8 +470,25 @@ void vorbis_block(Get& get, uint64_t n, Fields& f)
             q += cl;
             continue;
         }
+        size_t hn = 0;
+        if (!f.lyrics_on) {
+            if (cl > kTextCap) {
+                q += cl;
+                continue;
+            }
+            hn = (size_t)std::min<uint64_t>(cl, kPictureKeyLen);
+            if (!get(q, pk, hn))
+                break;
+            size_t lk = lyrics_key(pk, hn);
+            if ((hn == kPictureKeyLen && strncasecmp(pk, kPictureKey, hn) == 0) ||
+                (lk && strncasecmp(pk, "ISRC=", lk) != 0)) {
+                q += cl;
+                continue;
+            }
+        }
+        kv.assign(pk, hn);
         kv.resize((size_t)cl);
-        if (cl && !get(q, &kv[0], (size_t)cl))
+        if (cl > hn && !get(q + hn, &kv[hn], (size_t)cl - hn))
             break;
         q += cl;
         if (utf8_valid(kv.data(), kv.size()))
@@ -968,7 +991,34 @@ bool picture_block(Get& get, uint64_t data, uint64_t len, int& type, uint64_t& a
     return at + n <= data + len;
 }
 
-bool flac(const Reader& r, uint64_t start, Tags& t)
+bool names_track(const Fields& f)
+{
+    if (f.lyrics_on)
+        return !f.lyrics[0].empty() || !f.lyrics[1].empty() || !f.isrc.empty();
+    return !f.title.empty() || !f.artist.empty() || !f.artists.empty() || !f.album.empty() || !f.album_artist.empty();
+}
+
+void fill_names(Fields& f, Fields& id3)
+{
+    for (auto m : {&Fields::title, &Fields::album, &Fields::album_artist, &Fields::genre, &Fields::track, &Fields::disc,
+                   &Fields::date, &Fields::compilation, &Fields::cuesheet, &Fields::isrc})
+        set_if_empty(f.*m, id3.*m);
+    for (int i = 0; i < 4; i++)
+        set_if_empty(f.gain[i], id3.gain[i]);
+    for (auto m : {&Fields::artist, &Fields::artists, &Fields::mbids})
+        if ((f.*m).empty())
+            f.*m = std::move(id3.*m);
+    if (f.lyrics[0].empty() && f.lyrics[1].empty())
+        for (int i = 0; i < 2; i++)
+            f.lyrics[i] = std::move(id3.lyrics[i]);
+    if (f.chaps.empty() && f.tocs.empty() && f.vchaps.empty()) {
+        f.chaps = std::move(id3.chaps);
+        f.tocs = std::move(id3.tocs);
+        f.toc_entries = id3.toc_entries;
+    }
+}
+
+bool flac(const Reader& r, uint64_t start, Tags& t, Fields& id3, const ArtRef& id3art)
 {
     uint8_t h[4];
     if (!r.get(start, h, 4) || memcmp(h, "fLaC", 4) != 0)
@@ -997,7 +1047,7 @@ bool flac(const Reader& r, uint64_t start, Tags& t)
                 if (rate)
                     t.dur_ms = (uint32_t)(total * 1000 / rate);
             }
-        } else if (type == 4 && r.lyrics) {
+        } else if (type == 4 && (r.lyrics || len > kTextCap)) {
             auto get = [&r, data](uint64_t o, void* b, size_t k) { return r.get(data + o, b, k); };
             vorbis_block(get, len, f);
         } else if (type == 4 && r.block(data, len, buf)) {
@@ -1024,13 +1074,17 @@ bool flac(const Reader& r, uint64_t start, Tags& t)
             break;
     }
     t.codec = Codec::Flac;
+    if (!names_track(f)) {
+        if (names_track(id3))
+            fill_names(f, id3);
+        if (t.art.kind == ArtKind::None)
+            t.art = id3art;
+    }
     finish(f, t);
     return true;
 }
 
 constexpr size_t kOggArtCap = 8u << 20;
-constexpr char kPictureKey[] = "METADATA_BLOCK_PICTURE=";
-constexpr size_t kPictureKeyLen = sizeof kPictureKey - 1;
 
 int b64_value(uint8_t c)
 {
@@ -1400,7 +1454,7 @@ bool mp3(const Reader& r, Tags& t)
     Fields f{r.lyrics};
     int best = 0;
     uint64_t start = 0;
-    for (int k = 0; k < 4; k++) {
+    for (int k = 0; k < kFlacId3Tags; k++) {
         uint64_t n = parse_id3v2(r, start, f, t, best);
         if (!n)
             break;
@@ -2188,7 +2242,7 @@ bool ape(const Reader& r, Tags& t)
     Fields f{r.lyrics};
     int best = 0;
     uint64_t start = 0;
-    for (int k = 0; k < 4; k++) {
+    for (int k = 0; k < kFlacId3Tags; k++) {
         uint64_t n = parse_id3v2(r, start, f, t, best);
         if (!n)
             break;
@@ -2228,6 +2282,86 @@ bool ape(const Reader& r, Tags& t)
     parse_apev2(r, end, f, t, best);
     parse_id3v1(r, f);
     t.codec = Codec::Ape;
+    finish(f, t);
+    return true;
+}
+
+bool wv(const Reader& r, Tags& t)
+{
+    static const uint32_t kRates[15] = {6000,  8000,  9600,  11025, 12000, 16000, 22050, 24000,
+                                        32000, 44100, 48000, 64000, 88200, 96000, 192000};
+    Fields f{r.lyrics};
+    int best = 0;
+    uint64_t start = 0;
+    for (int k = 0; k < kFlacId3Tags; k++) {
+        uint64_t n = parse_id3v2(r, start, f, t, best);
+        if (!n)
+            break;
+        start += n;
+    }
+    uint8_t h[32];
+    uint64_t pos = start;
+    for (int k = 0;; k++) {
+        if (!r.get(pos, h, sizeof h) || memcmp(h, "wvpk", 4) != 0 || le32(h + 4) < 24)
+            return false;
+        uint16_t ver = le16(h + 8);
+        if (ver < 0x402 || ver > 0x410)
+            return false;
+        if (le32(h + 20))
+            break;
+        pos += (uint64_t)le32(h + 4) + 8;
+        if (k == 17 || pos - start > kWvWalk)
+            return false;
+    }
+    uint32_t flags = le32(h + 24), index = (flags >> 23) & 15, shift = 0;
+    uint64_t rate = index < 15 ? kRates[index] : 44100;
+    uint64_t n = std::min<uint64_t>(le32(h + 4) - 24, kWvSub);
+    n = std::min<uint64_t>(n, r.size - std::min<uint64_t>(r.size, pos + 32));
+    std::vector<uint8_t> b;
+    if (n && r.block(pos + 32, (size_t)n, b)) {
+        size_t i = 0;
+        while (i + 2 <= b.size()) {
+            uint8_t id = b[i];
+            size_t len = (size_t)b[i + 1] << 1;
+            i += 2;
+            if (id & 0x80) {
+                if (i + 2 > b.size())
+                    break;
+                len += (size_t)b[i] << 9 | (size_t)b[i + 1] << 17;
+                i += 2;
+            }
+            size_t data = (id & 0x40) && len ? len - 1 : len;
+            if ((id & 0x3f) == 0x27 && (data == 3 || data == 4) && i + data <= b.size())
+                rate = b[i] | (uint32_t)b[i + 1] << 8 | (uint32_t)b[i + 2] << 16 |
+                       (data == 4 ? (uint32_t)(b[i + 3] & 0x7f) << 24 : 0);
+            else if ((id & 0x3f) == 0x0e && data && i < b.size())
+                shift = b[i];
+            i += len;
+        }
+    }
+    uint64_t total = le32(h + 12) == UINT32_MAX ? 0 : le32(h + 12) + ((uint64_t)h[11] << 32) - h[11];
+    if (le32(h + 16) || h[10])
+        total = 0;
+    t.channels = flags & 4 ? 1 : 2;
+    uint64_t per = rate;
+    if (flags & 0x80000000u) {
+        per = shift <= 31 && rate << shift <= UINT32_MAX / 8 ? rate << shift : 0;
+        t.rate = per && fa::dsd_rate_ratio((uint32_t)(per << 3)) ? (uint32_t)(per << 3) : 0;
+        t.depth = 1;
+    } else {
+        int bits = (int)((flags & 3) + 1) * 8 - (int)((flags >> 13) & 31);
+        t.rate = (uint32_t)rate;
+        t.depth = (uint8_t)(bits > 1 ? bits : 0);
+    }
+    if (total && t.rate && per)
+        t.dur_ms = (uint32_t)(total * 1000 / per);
+    uint64_t end = r.size;
+    uint8_t tail[3];
+    if (r.size >= 128 && r.get(r.size - 128, tail, 3) && memcmp(tail, "TAG", 3) == 0)
+        end -= 128;
+    parse_apev2(r, end, f, t, best);
+    parse_id3v1(r, f);
+    t.codec = Codec::WavPack;
     finish(f, t);
     return true;
 }
@@ -2336,6 +2470,8 @@ Format format_of(const char* name)
         return Format::Caf;
     if (strcasecmp(dot, "ape") == 0)
         return Format::Ape;
+    if (strcasecmp(dot, "wv") == 0)
+        return Format::WavPack;
     if (strcasecmp(dot, "dsf") == 0)
         return Format::Dsf;
     if (strcasecmp(dot, "dff") == 0)
@@ -2402,17 +2538,21 @@ bool parse(const Reader& r, Format fmt, Tags& t)
 {
     switch (fmt) {
     case Format::Flac: {
-        uint64_t start = 0;
-        Fields f;
+        uint64_t start = 0, last = 0;
+        Fields f{r.lyrics};
         int best = 0;
-        Tags skip;
-        for (int k = 0; k < 4; k++) {
-            uint64_t n = parse_id3v2(r, start, f, skip, best);
+        Tags id3;
+        for (int k = 0; k < kFlacId3Tags; k++) {
+            uint64_t n = parse_id3v2(r, start, f, id3, best);
             if (!n)
                 break;
+            last = start;
             start += n;
         }
-        return flac(r, start, t);
+        auto get = [&r](uint64_t o, void* b, size_t n) { return r.get(o, b, n); };
+        if (start)
+            start = flac_start(get, r.size, last + 10, start);
+        return flac(r, start, t, f, id3.art);
     }
     case Format::Mp3:
         return mp3(r, t);
@@ -2426,6 +2566,8 @@ bool parse(const Reader& r, Format fmt, Tags& t)
         return caf(r, t);
     case Format::Ape:
         return ape(r, t);
+    case Format::WavPack:
+        return wv(r, t);
     case Format::Dsf:
         return dsf(r, t);
     case Format::Dff:

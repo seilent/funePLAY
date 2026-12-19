@@ -10,9 +10,9 @@
 #include <pthread.h>
 #include <strings.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
 #include <unistd.h>
 
+#include "../core/plat.h"
 #include "m3u.h"
 #include "scan.h"
 #include "tags.h"
@@ -184,8 +184,6 @@ dev_t fs_dev(const std::string& path)
     return 0;
 }
 
-constexpr unsigned kNoReplace = 1;
-
 bool same_inode(const struct stat& a, const struct stat& b) { return a.st_dev == b.st_dev && a.st_ino == b.st_ino; }
 
 }
@@ -212,7 +210,7 @@ int rename_list(int dir, const char* from, const char* to, bool noreplace)
 {
     if (!noreplace)
         return ::renameat(dir, from, dir, to);
-    if (syscall(SYS_renameat2, dir, from, dir, to, kNoReplace) == 0)
+    if (renameat_noreplace(dir, from, dir, to) == 0)
         return 0;
     return errno == EINVAL || errno == ENOSYS || errno == EOPNOTSUPP ? rename_excl(dir, from, to) : -1;
 }
@@ -254,7 +252,7 @@ void Persist::start()
         return;
     quit_ = false;
     th_ = std::thread([this] { run(); });
-    pthread_setname_np(th_.native_handle(), "fd-persist");
+    plat::name_thread(th_.native_handle(), "fd-persist");
 }
 
 void Persist::stop()
@@ -262,13 +260,21 @@ void Persist::stop()
     {
         std::lock_guard<std::mutex> l(mu_);
         quit_ = true;
+        for (auto it = q_.begin(); it != q_.end();) {
+            if (!it->fn && !it->made && !it->unlink && it->form == WriteForm::Fresh) {
+                fail(*it);
+                it = q_.erase(it);
+            } else {
+                ++it;
+            }
+        }
     }
     cv_.notify_all();
     if (th_.joinable())
         th_.join();
 }
 
-bool Persist::cpu_clock(clockid_t& id) { return th_.joinable() && pthread_getcpuclockid(th_.native_handle(), &id) == 0; }
+bool Persist::cpu_clock(clockid_t& id) { return th_.joinable() && plat::cpu_clock(th_.native_handle(), &id) == 0; }
 
 bool Persist::under(const std::string& path) const
 {
@@ -350,13 +356,24 @@ size_t Persist::queued()
     return q_.size() + (busy_seq_ ? 1 : 0);
 }
 
-uint64_t Persist::done_below()
+uint64_t Persist::below() const
 {
-    std::lock_guard<std::mutex> l(mu_);
     uint64_t low = busy_seq_ ? busy_seq_ : next_;
     for (const Job& j : q_)
         low = std::min(low, j.seq);
     return low;
+}
+
+uint64_t Persist::done_below()
+{
+    std::lock_guard<std::mutex> l(mu_);
+    return below();
+}
+
+void Persist::wait_done(uint64_t seq)
+{
+    std::unique_lock<std::mutex> l(mu_);
+    cv_.wait(l, [this, seq] { return quit_ || below() > seq; });
 }
 
 std::vector<uint64_t> Persist::take_failed(const std::vector<uint64_t>& seqs)
@@ -395,23 +412,26 @@ void Persist::gate(int jobs)
         cv_.wait(l, [this] { return (gate_ == 0 || q_.empty()) && !busy_seq_; });
 }
 
-uint64_t Persist::write(const std::string& path, std::vector<uint8_t> data, const std::string& tmp, mode_t mode)
+uint64_t Persist::write(const std::string& path, std::vector<uint8_t> data, const std::string& tmp, mode_t mode,
+                        WriteForm form)
 {
     Job j;
     j.path = path;
     j.tmp = tmp;
     j.mode = mode;
+    j.form = form;
     j.data = std::move(data);
     j.segs = {{j.data.data(), j.data.size()}};
     return push(std::move(j));
 }
 
 uint64_t Persist::write(const std::string& path, std::shared_ptr<const void> owner, std::vector<Segment> segs,
-                        mode_t mode)
+                        mode_t mode, WriteForm form)
 {
     Job j;
     j.path = path;
     j.mode = mode;
+    j.form = form;
     j.owner = std::move(owner);
     j.segs = std::move(segs);
     return push(std::move(j));
@@ -590,11 +610,13 @@ int Persist::run_move(const std::string& root, const std::string& from, const st
         ::close(fd);
         return err;
     }
+    fsync_file(fd, tmp);
     fsync(fd);
     at = MoveAt::Tmp;
     if (wrote_)
         wrote_(dir + "/" + tmp);
     if (rename_at(fd, tmp.c_str(), name.c_str(), true) == 0) {
+        fsync_file(fd, name);
         fsync(fd);
         at = MoveAt::New;
         if (wrote_)
@@ -602,6 +624,7 @@ int Persist::run_move(const std::string& root, const std::string& from, const st
     } else {
         err = errno;
         if (rename_at(fd, tmp.c_str(), src.c_str(), true) == 0) {
+            fsync_file(fd, src);
             fsync(fd);
             at = MoveAt::Old;
             if (wrote_)
@@ -669,17 +692,19 @@ uint64_t Persist::call(std::function<void()> fn)
     return push(std::move(j));
 }
 
-uint64_t Persist::call(const std::string& path, std::function<void()> fn, std::function<void()> failed)
+uint64_t Persist::call(const std::string& path, std::function<void()> fn, std::function<void()> failed, bool gated)
 {
     Job j;
     j.path = path;
     j.fn = std::move(fn);
     j.failed = std::move(failed);
+    j.ungated = !gated;
     return push(std::move(j));
 }
 
 void Persist::run()
 {
+    plat::enter_thread("fd-persist", plat::Role::Persist);
     tid_ = self_tid();
     lower_priority(5, false);
     std::unique_lock<std::mutex> l(mu_);
@@ -698,10 +723,11 @@ void Persist::run()
         bool ok = true;
         PersistMade made{j.seq, "", 0};
         if (j.fn && !j.path.empty()) {
-            bool gated = (bool)card_begin_;
+            bool gated = card_begin_ && !j.ungated;
             if (gated && !card_begin_()) {
                 ok = gated = false;
-                fprintf(stderr, "funeos: persist %s waited for the computer's card writes\n", j.path.c_str());
+                fprintf(stderr, "funeos: persist %s waited for the computer's card writes\n",
+                        bt_masked(j.path).c_str());
             } else {
                 j.fn();
             }
@@ -720,7 +746,8 @@ void Persist::run()
             } else if (gated && !card_begin_()) {
                 made.err = EBUSY;
                 gated = false;
-                fprintf(stderr, "funeos: persist %s waited for the computer's card writes\n", j.path.c_str());
+                fprintf(stderr, "funeos: persist %s waited for the computer's card writes\n",
+                        bt_masked(j.path).c_str());
             } else {
                 made.name = j.tree ? write_tree(j.dir, j.base, j.files, made.err, stop)
                                    : write_new_file(j.dir, j.base, j.ext, j.data, made.err);
@@ -730,7 +757,7 @@ void Persist::run()
             if (made.name.empty() && !made.err)
                 made.err = EIO;
             if (made.err)
-                fprintf(stderr, "funeos: persist %s failed: %s\n", j.path.c_str(), strerror(made.err));
+                fprintf(stderr, "funeos: persist %s failed: %s\n", bt_masked(j.path).c_str(), strerror(made.err));
         } else if (j.unlink) {
             ok = stat(j.keep.c_str(), &st) == 0;
             if (ok && ::unlink(j.path.c_str()) == 0)
@@ -739,18 +766,18 @@ void Persist::run()
                 ok = errno == ENOENT;
         } else {
             errno = 0;
-            ok = mkdirs(dir_of(j.path), dir_mode(j.mode)) && write_atomic(j.path, j.segs, j.tmp, j.mode);
+            ok = mkdirs(dir_of(j.path), dir_mode(j.mode)) && write_atomic(j.path, j.segs, j.tmp, j.mode, j.form);
             int err = errno;
             if (ok && wrote_)
                 wrote_(j.path);
             if (ok && !rofs_.empty()) {
                 rofs_.erase(std::remove(rofs_.begin(), rofs_.end(), fs_dev(j.path)), rofs_.end());
             } else if (!ok && err != EROFS) {
-                fprintf(stderr, "funeos: persist %s failed\n", j.path.c_str());
+                fprintf(stderr, "funeos: persist %s failed\n", bt_masked(j.path).c_str());
             } else if (!ok) {
                 dev_t dv = fs_dev(j.path);
                 if (std::find(rofs_.begin(), rofs_.end(), dv) == rofs_.end()) {
-                    fprintf(stderr, "funeos: persist %s failed, read only\n", j.path.c_str());
+                    fprintf(stderr, "funeos: persist %s failed, read only\n", bt_masked(j.path).c_str());
                     rofs_.push_back(dv);
                 }
             }
@@ -777,17 +804,20 @@ void Persist::run()
     }
 }
 
-void remove_tmp(const std::string& dir)
+bool remove_tmp(const std::string& dir, const std::string& keep)
 {
     DIR* d = opendir(dir.c_str());
     if (!d)
-        return;
+        return false;
+    bool any = false;
     while (dirent* e = readdir(d)) {
         size_t n = strlen(e->d_name);
-        if (n > 4 && strcmp(e->d_name + n - 4, ".tmp") == 0)
-            unlink((dir + "/" + e->d_name).c_str());
+        if (n > 4 && strcmp(e->d_name + n - 4, ".tmp") == 0 && e->d_name != keep &&
+            unlink((dir + "/" + e->d_name).c_str()) == 0)
+            any = true;
     }
     closedir(d);
+    return any;
 }
 
 std::string write_new_file(const std::string& dir, const std::string& base, const std::string& ext,

@@ -7,7 +7,9 @@ namespace fa {
 
 constexpr uint8_t kLiveFlag = 1;
 constexpr uint8_t kLivePaced = 2;
+constexpr uint8_t kLiveMix = 64;
 constexpr uint32_t kLiveTrack = 0xffffffffu;
+constexpr uint32_t kLiveGen = 1u << 31;
 constexpr int32_t kLiveClampPpb = 1000000;
 constexpr uint32_t kLiveSinkFrames = 4096;
 constexpr uint32_t kLiveEmaSeconds = 3;

@@ -25,7 +25,6 @@ static_assert(sizeof(LibHeader) == 96, "LibHeader layout");
 namespace {
 
 constexpr size_t kPathHead = 24, kPathTail = 16, kRecHead = 42;
-constexpr size_t kLibCap = 64u << 20;
 constexpr size_t kTrackV7 = 80;
 
 const char* head_error(const LibHeader& h, uint64_t size)
@@ -80,6 +79,24 @@ int open_paths(const std::string& dir, uint64_t stamp, std::string* err)
         return -1;
     }
     return fd;
+}
+
+int lib_head(const std::string& path, uint64_t& stamp, const char*& why)
+{
+    int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        why = "missing";
+        return errno == ENOENT ? 0 : -1;
+    }
+    struct stat st;
+    LibHeader h;
+    bool got = fstat(fd, &st) == 0 && (uint64_t)st.st_size >= sizeof h && pread_all(fd, &h, sizeof h, 0);
+    ::close(fd);
+    why = got ? head_error(h, (uint64_t)st.st_size) : "short";
+    if (why)
+        return 1;
+    stamp = h.paths_stamp;
+    return 2;
 }
 
 std::atomic<bool> books{kBooksDefault};
@@ -154,6 +171,7 @@ std::shared_ptr<const Snapshot> Snapshot::from(std::vector<uint8_t> bytes, int p
     std::shared_ptr<Snapshot> s(new Snapshot);
     s->bytes_ = std::move(bytes);
     s->paths_fd_ = paths_fd;
+    paths_fd = -1;
     s->head_ = h;
     s->point();
     if (stride != sizeof(LibTrack)) {
@@ -418,23 +436,14 @@ std::shared_ptr<const Snapshot> Snapshot::load(const std::string& dir, std::stri
 
 bool Snapshot::probe(const std::string& dir, std::string* err)
 {
-    auto fail = [&](const char* why) {
+    uint64_t stamp = 0;
+    const char* why = nullptr;
+    if (lib_head(dir + "/" + kLibFile, stamp, why) != 2) {
         if (err)
             *err = why;
         return false;
-    };
-    int fd = ::open((dir + "/" + kLibFile).c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0)
-        return fail("missing");
-    struct stat st;
-    LibHeader h;
-    bool got = fstat(fd, &st) == 0 && (uint64_t)st.st_size >= sizeof h && pread_all(fd, &h, sizeof h, 0);
-    ::close(fd);
-    if (!got)
-        return fail("short");
-    if (const char* why = head_error(h, (uint64_t)st.st_size))
-        return fail(why);
-    int pf = open_paths(dir, h.paths_stamp, err);
+    }
+    int pf = open_paths(dir, stamp, err);
     if (pf < 0)
         return false;
     ::close(pf);
@@ -565,7 +574,7 @@ bool PathsWriter::open(const std::string& path, uint64_t stamp, mode_t mode)
 {
     abort();
     path_ = path;
-    fd_ = ::open((path + ".tmp").c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode);
+    fd_ = open_staged(path + ".tmp", mode);
     if (fd_ < 0)
         return false;
     buf_.assign(kPathHead, 0);
@@ -611,7 +620,7 @@ bool PathsWriter::add(const PathRec& r, uint32_t& off)
     return ok_;
 }
 
-bool PathsWriter::finish()
+bool PathsWriter::seal()
 {
     if (fd_ < 0)
         return false;
@@ -623,21 +632,21 @@ bool PathsWriter::finish()
     bool ok = flush() && fsync(fd_) == 0;
     ok = ::close(fd_) == 0 && ok;
     fd_ = -1;
-    std::string tmp = path_ + ".tmp";
-    if (!ok || rename(tmp.c_str(), path_.c_str()) != 0) {
-        unlink(tmp.c_str());
-        return false;
-    }
-    return fsync_dir(dir_of(path_));
+    sealed_ = ok;
+    if (!ok)
+        unlink((path_ + ".tmp").c_str());
+    return ok;
 }
 
 void PathsWriter::abort()
 {
-    if (fd_ >= 0) {
+    if (fd_ < 0 && !sealed_)
+        return;
+    if (fd_ >= 0)
         ::close(fd_);
-        fd_ = -1;
-        unlink((path_ + ".tmp").c_str());
-    }
+    fd_ = -1;
+    sealed_ = false;
+    unlink((path_ + ".tmp").c_str());
 }
 
 PathsReader::~PathsReader()
@@ -648,9 +657,13 @@ PathsReader::~PathsReader()
 
 bool PathsReader::open(const std::string& path, uint64_t stamp)
 {
-    fd_ = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd_ < 0)
-        return false;
+    int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    return fd >= 0 && open(fd, stamp);
+}
+
+bool PathsReader::open(int fd, uint64_t stamp)
+{
+    fd_ = fd;
     off_t end = lseek(fd_, 0, SEEK_END);
     uint8_t h[kPathHead], t[kPathTail];
     uint64_t s = 0;
@@ -722,6 +735,114 @@ bool PathsReader::next(PathRec& r, uint32_t& off)
     head_ += kRecHead + len;
     count_++;
     return true;
+}
+
+namespace {
+
+int paths_head(const std::string& path, uint64_t& stamp)
+{
+    int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return errno == ENOENT ? 0 : -1;
+    uint8_t h[kPathHead];
+    bool got = pread_all(fd, h, sizeof h, 0);
+    ::close(fd);
+    if (!got || memcmp(h, kPathMagic, 8) != 0)
+        return 1;
+    memcpy(&stamp, h + 16, 8);
+    return 2;
+}
+
+int open_own(const std::string& path, uint64_t& size)
+{
+    int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    struct stat st;
+    if (fd < 0 || fstat(fd, &st) != 0) {
+        if (errno != ENOENT && errno != ELOOP)
+            fprintf(stderr, "funeos: %s not read: %s\n", path.c_str(), strerror(errno));
+        if (fd >= 0)
+            ::close(fd);
+        return -1;
+    }
+    if (!S_ISREG(st.st_mode) || st.st_uid != geteuid() || st.st_nlink != 1) {
+        ::close(fd);
+        return -1;
+    }
+    size = (uint64_t)st.st_size;
+    return fd;
+}
+
+bool lib_binds(const std::string& path, uint64_t stamp)
+{
+    uint64_t size = 0;
+    int fd = open_own(path, size);
+    if (fd < 0)
+        return false;
+    std::vector<uint8_t> b;
+    bool ok = size <= kLibCap;
+    if (ok) {
+        b.resize((size_t)size);
+        errno = 0;
+        ok = pread_all(fd, b.data(), b.size(), 0);
+        if (!ok && errno)
+            fprintf(stderr, "funeos: %s not read: %s\n", path.c_str(), strerror(errno));
+    }
+    ::close(fd);
+    std::shared_ptr<const Snapshot> s = ok ? Snapshot::from(std::move(b), -1, nullptr) : nullptr;
+    return s && s->head().paths_stamp == stamp;
+}
+
+bool paths_bind(const std::string& path, uint64_t stamp)
+{
+    uint64_t size = 0;
+    int fd = open_own(path, size);
+    if (fd < 0)
+        return false;
+    PathsReader r;
+    PathRec rec;
+    uint32_t off;
+    if (r.open(fd, stamp))
+        while (r.next(rec, off)) {
+        }
+    return r.verified();
+}
+
+}
+
+std::string finish_pair(const std::string& dir, bool* unread)
+{
+    std::string lib_tmp = std::string(kLibFile) + ".tmp", paths_tmp = std::string(kPathsFile) + ".tmp";
+    uint64_t ps = 0, ls = 0;
+    const char* why = nullptr;
+    int p = paths_head(dir + "/" + kPathsFile, ps), l = p < 0 ? 0 : lib_head(dir + "/" + kLibFile, ls, why);
+    if (unread)
+        *unread = p < 0 || l < 0;
+    if (p < 0 || l < 0) {
+        fprintf(stderr, "funeos: %s/%s not read: %s\n", dir.c_str(), p < 0 ? kPathsFile : kLibFile, strerror(errno));
+        for (const std::string& t : {lib_tmp, paths_tmp})
+            if (access((dir + "/" + t).c_str(), F_OK) == 0)
+                return t;
+        return "";
+    }
+    bool lib_side = p == 2 && (l < 2 || ls != ps) && lib_binds(dir + "/" + lib_tmp, ps);
+    bool paths_side = l == 2 && (p < 2 || ps != ls) && paths_bind(dir + "/" + paths_tmp, ls);
+    if (lib_side && paths_side) {
+        fprintf(stderr, "funeos: %s: %s and %s both match, left as found\n", dir.c_str(), lib_tmp.c_str(),
+                paths_tmp.c_str());
+        return "";
+    }
+    if (!lib_side && !paths_side)
+        return "";
+    const std::string& tmp = lib_side ? lib_tmp : paths_tmp;
+    std::string to = lib_side ? kLibFile : kPathsFile;
+    bool synced = true;
+    if (!rename_in(dir, {{tmp, to}}, synced)) {
+        fprintf(stderr, "funeos: %s/%s not finished: %s\n", dir.c_str(), tmp.c_str(), strerror(errno));
+        return tmp;
+    }
+    fprintf(stderr, "funeos: %s/%s finished from %s%s\n", dir.c_str(), to.c_str(), tmp.c_str(),
+            synced ? "" : ", dir not synced");
+    return "";
 }
 
 }

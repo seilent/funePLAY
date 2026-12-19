@@ -5,7 +5,7 @@ export LC_ALL=C
 [ $# -eq 2 ] && [ -f "$1/build.sh" ] && [ -f "$2" ] || { echo "usage: tools/pins.sh <funeos audio dir> <third-party.sh>" >&2; exit 2; }
 b=$1/build.sh
 
-grep -E '^dr_rev=|^[[:space:]]*"(dr_flac\.h|dr_wav\.h|alac-|libogg-|tremor-|opus-|opusfile-)' "$b" | sed 's/^[[:space:]]*//'
+grep -E '^dr_rev=|^[[:space:]]*"(dr_flac\.h|dr_wav\.h|alac-|libogg-|tremor-|opus-|opusfile-|wavpack-)' "$b" | sed 's/^[[:space:]]*//'
 srcs=$(awk '/^fa_srcs=\(/, /\)$/' "$b"; grep 'fa_srcs+=' "$b" || true)
 rules=$(awk '/^tubegen\(\) \{/, /alsalib\.cpp/' "$b")
 [ -n "$srcs" ] && [ -n "$rules" ] || { echo "pins: no fa_srcs or tubegen to build block in $b" >&2; exit 1; }

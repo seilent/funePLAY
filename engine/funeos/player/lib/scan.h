@@ -40,6 +40,7 @@ struct ScanOptions {
     const TreeFs* fs = nullptr;
     size_t eq_param_max = kEqFilesMax, eq_graphic_max = kEqFilesMax;
     bool pkg = false;
+    uint64_t drop_seq = 0;
 };
 
 enum class ScanStatus { Done, CardOut, Failed };
@@ -52,10 +53,17 @@ int eq_file_kind(const char* name);
 using AlbumMoves = std::vector<std::pair<uint64_t, uint64_t>>;
 using IdMoves = std::vector<std::pair<uint64_t, uint64_t>>;
 
+struct SideFile {
+    std::string path;
+    int64_t size = 0, mtime = 0;
+};
+
 struct ScanStats {
     ScanStatus status = ScanStatus::Failed;
     uint32_t tracks = 0, parsed = 0, reused = 0, removed = 0, dirs = 0, unplayable = 0;
     bool unchanged = false, partial = false, confirmed = false, sum_written = false, raw_defect = false;
+    bool side_lrc = false, lrc_all = false;
+    std::vector<std::string> lrc_dirs;
     uint32_t raw_faults = 0;
     uint32_t changed_dirs = 0, reparse = 0, walks = 0;
     int64_t walk_ms = 0;
@@ -69,7 +77,9 @@ struct ScanStats {
     std::vector<std::string> not_read, playlists, eq_files;
     std::vector<uint32_t> not_read_held;
     AlbumMoves moves;
-    IdMoves ids;
+    IdMoves ids, moved;
+    std::vector<SideFile> side;
+    std::vector<std::string> walked;
 };
 
 constexpr const char* kTreeFile = "tree.sum";

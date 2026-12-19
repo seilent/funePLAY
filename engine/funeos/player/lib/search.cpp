@@ -2,7 +2,6 @@
 
 #include <cstring>
 #include <pthread.h>
-#include <sys/eventfd.h>
 #include <unistd.h>
 #include <unordered_map>
 
@@ -393,12 +392,12 @@ bool SearchWorker::start()
 {
     if (th_.joinable())
         return true;
-    efd_ = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-    if (efd_ < 0)
+    efd_ = plat::wake_open();
+    if (!plat::wake_ok(efd_))
         return false;
     quit_ = false;
     th_ = std::thread([this] { run(); });
-    pthread_setname_np(th_.native_handle(), "fd-search");
+    plat::name_thread(th_.native_handle(), "fd-search");
     return true;
 }
 
@@ -411,9 +410,9 @@ void SearchWorker::stop()
     cv_.notify_all();
     if (th_.joinable())
         th_.join();
-    if (efd_ >= 0) {
-        ::close(efd_);
-        efd_ = -1;
+    if (plat::wake_ok(efd_)) {
+        plat::wake_close(efd_);
+        efd_ = plat::kNoWake;
     }
 }
 
@@ -434,21 +433,15 @@ void SearchWorker::submit(std::shared_ptr<const SearchIndex> index, std::shared_
 
 bool SearchWorker::take(SearchJob& out)
 {
-    uint64_t v;
-    if (efd_ >= 0) {
-        ssize_t r = read(efd_, &v, sizeof v);
-        (void)r;
-    }
+    if (plat::wake_ok(efd_))
+        plat::wake_drain(plat::wake_fd(efd_));
     std::lock_guard<std::mutex> l(mu_);
     if (done_.empty())
         return false;
     out = std::move(done_.front());
     done_.pop_front();
-    if (!done_.empty() && efd_ >= 0) {
-        uint64_t one = 1;
-        ssize_t r = write(efd_, &one, sizeof one);
-        (void)r;
-    }
+    if (!done_.empty() && plat::wake_ok(efd_))
+        plat::wake_signal(efd_);
     return true;
 }
 
@@ -469,6 +462,7 @@ void SearchWorker::hold(bool on)
 
 void SearchWorker::run()
 {
+    plat::enter_thread("fd-search", plat::Role::Search);
     lower_priority(10, false);
     std::unique_lock<std::mutex> l(mu_);
     for (;;) {
@@ -487,9 +481,7 @@ void SearchWorker::run()
         busy_index_.reset();
         busy_query_.clear();
         done_.push_back(std::move(j));
-        uint64_t one = 1;
-        ssize_t r = write(efd_, &one, sizeof one);
-        (void)r;
+        plat::wake_signal(efd_);
     }
 }
 

@@ -25,6 +25,10 @@ public:
     uint64_t length() const { return length_; }
     virtual const std::string& error() const { return err_; }
     virtual uint64_t end_slack() const { return 0; }
+    virtual void fade_out() {}
+    virtual void fade_back() {}
+    virtual bool route(bool) { return true; }
+    virtual double eq_load() const { return 0; }
     bool dsd() const { return dsd_; }
     void set_seek(SeekData* data, bool exact)
     {
@@ -56,6 +60,7 @@ std::unique_ptr<Decoder> make_caf();
 std::unique_ptr<Decoder> make_vorbis();
 std::unique_ptr<Decoder> make_opus();
 std::unique_ptr<Decoder> make_ape(bool any_level = false);
+std::unique_ptr<Decoder> make_wavpack(bool dop, int64_t at = 0);
 
 class DsdProbe {
 public:
@@ -64,6 +69,7 @@ public:
 };
 
 std::unique_ptr<Decoder> make_dsd(bool dop = false, DsdProbe* probe = nullptr);
+std::unique_ptr<Decoder> make_dsd_stream(bool dop, uint32_t channels, uint32_t dsd_rate, uint64_t bytes);
 
 
 }
