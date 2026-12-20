@@ -20,7 +20,6 @@ namespace fp {
 namespace {
 
 constexpr uint32_t kChunk = 1024;
-constexpr uint32_t kBursts = 2;
 constexpr uint32_t kProbeAbove = 48000;
 constexpr int64_t kStopSlackNs = 100000000;
 constexpr int64_t kDrainSlackNs = 200000000;

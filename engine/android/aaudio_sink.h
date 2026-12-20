@@ -18,6 +18,8 @@
 
 namespace fp {
 
+constexpr uint32_t kBursts = 2;
+
 struct StreamConfig {
     uint32_t rate = 0;
     uint32_t channels = 2;
@@ -60,6 +62,18 @@ public:
 };
 
 std::unique_ptr<OutStream> make_aaudio_stream();
+
+constexpr int32_t kTrackRefused = -1;
+
+struct SlesHost {
+    std::function<void*()> attach;
+    std::function<int32_t(void*, int32_t)> route;
+    std::function<int32_t(void*, int64_t, int32_t)> arm;
+    std::function<void(void*, int64_t)> disarm;
+};
+
+std::unique_ptr<OutStream> make_opensl_stream(SlesHost host);
+void opensl_routed(int64_t handle, int32_t gen, int32_t id);
 
 class AAudioSink : public fa::Sink {
 public:

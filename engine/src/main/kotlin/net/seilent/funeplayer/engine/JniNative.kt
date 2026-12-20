@@ -8,8 +8,11 @@ import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.AudioRouting
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.util.Log
@@ -252,6 +255,9 @@ class JniNative(context: Context, leaseMs: Long, gates: OfferGates) : Native, Ou
         private val cuts: ThreadLocal<(() -> Boolean)?>,
         private val fetched: (String, Int, Int, () -> Boolean) -> ArtScale.Shot,
     ) : JniHost {
+        private val routes = HashMap<Long, AudioRouting.OnRoutingChangedListener>()
+        private val routeHandler by lazy { Handler(HandlerThread(ROUTE).apply { start() }.looper) }
+
         override fun route(route: Int, rate: Int, bits: Int, channels: Int): ByteArray? = bitPerfect.request(rate, bits, channels)?.let { HostBytes.routeBytes(it) }
 
         override fun clearRoute() = bitPerfect.clear()
@@ -368,6 +374,25 @@ class JniNative(context: Context, leaseMs: Long, gates: OfferGates) : Native, Ou
             int(id)
         }
 
+        override fun routeTrack(routing: AudioRouting, device: Int): Int {
+            val outs = if (device > 0) audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS) else emptyArray()
+            val named = outs.firstOrNull { it.id == device }
+            if (device > 0 && named == null) return TRACK_REFUSED
+            if (!routing.setPreferredDevice(named)) return TRACK_REFUSED
+            return routing.routedDevice?.id ?: 0
+        }
+
+        override fun armTrack(routing: AudioRouting, handle: Long, gen: Int): Int {
+            val l = AudioRouting.OnRoutingChangedListener { JniCore.trackRouted(handle, gen, it.routedDevice?.id ?: 0) }
+            synchronized(routes) { routes[handle] = l }
+            routing.addOnRoutingChangedListener(l, routeHandler)
+            return routing.routedDevice?.id ?: 0
+        }
+
+        override fun disarmTrack(routing: AudioRouting, handle: Long) {
+            synchronized(routes) { routes.remove(handle) }?.let { routing.removeOnRoutingChangedListener(it) }
+        }
+
         private fun docs(l: SafList): ByteArray = CoreCodec.encode {
             int(l.err.ordinal)
             int(l.docs.size)
@@ -393,6 +418,8 @@ class JniNative(context: Context, leaseMs: Long, gates: OfferGates) : Native, Ou
         private const val STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
         private const val LOG = "fp-player"
         private const val WAKE = "fp-wake"
+        private const val ROUTE = "fp-route"
+        private const val TRACK_REFUSED = -1
         private const val RELEASE_WAIT_MS = 2_500L
         private const val OFFERS_WAIT_MS = 2_500L
         private const val PERCENT = 100
@@ -455,6 +482,12 @@ interface JniHost {
     fun streamAtMost(pct: Int, opened: Int)
 
     fun streamSet(pct: Int)
+
+    fun routeTrack(routing: AudioRouting, device: Int): Int
+
+    fun armTrack(routing: AudioRouting, handle: Long, gen: Int): Int
+
+    fun disarmTrack(routing: AudioRouting, handle: Long)
 }
 
 object JniCore {
@@ -541,4 +574,7 @@ object JniCore {
 
     @JvmStatic
     external fun photoCredits(handle: Long): ByteArray
+
+    @JvmStatic
+    external fun trackRouted(handle: Long, gen: Int, id: Int)
 }

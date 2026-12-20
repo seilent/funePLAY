@@ -1,5 +1,6 @@
 #include <jni.h>
 
+#include <android/api-level.h>
 #include <android/log.h>
 #include <cstdlib>
 #include <cstring>
@@ -153,7 +154,10 @@ public:
                   get(usb_closed_, "usbClosed", "(Ljava/lang/String;)V") &&
                   get(usb_leaked_, "usbLeaked", "(Ljava/lang/String;)V") &&
                   get(usb_reattach_, "usbReattach", "()[B") &&
-                  get(stream_at_most_, "streamAtMost", "(II)V") && get(stream_set_, "streamSet", "(I)V");
+                  get(stream_at_most_, "streamAtMost", "(II)V") && get(stream_set_, "streamSet", "(I)V") &&
+                  get(route_track_, "routeTrack", "(Landroid/media/AudioRouting;I)I") &&
+                  get(arm_track_, "armTrack", "(Landroid/media/AudioRouting;JI)I") &&
+                  get(disarm_track_, "disarmTrack", "(Landroid/media/AudioRouting;J)V");
         env->DeleteLocalRef(c);
         return ok;
     }
@@ -506,6 +510,33 @@ public:
         cleared(env);
     }
 
+    int32_t route_track(void* routing, int32_t device)
+    {
+        JNIEnv* env = enter();
+        if (!env)
+            return fp::kTrackRefused;
+        jint id = env->CallIntMethod(host_, route_track_, static_cast<jobject>(routing), jint(device));
+        return cleared(env) ? fp::kTrackRefused : int32_t(id);
+    }
+
+    int32_t arm_track(void* routing, int64_t handle, int32_t gen)
+    {
+        JNIEnv* env = enter();
+        if (!env)
+            return fp::kTrackRefused;
+        jint id = env->CallIntMethod(host_, arm_track_, static_cast<jobject>(routing), jlong(handle), jint(gen));
+        return cleared(env) ? fp::kTrackRefused : int32_t(id);
+    }
+
+    void disarm_track(void* routing, int64_t handle)
+    {
+        JNIEnv* env = enter();
+        if (!env)
+            return;
+        env->CallVoidMethod(host_, disarm_track_, static_cast<jobject>(routing), jlong(handle));
+        cleared(env);
+    }
+
     std::string usb_reattach(int32_t& id)
     {
         id = -1;
@@ -567,6 +598,7 @@ private:
     jmethodID usb_probe_ = nullptr, usb_hold_ = nullptr, usb_release_ = nullptr, usb_closed_ = nullptr;
     jmethodID usb_reattach_ = nullptr, usb_leaked_ = nullptr;
     jmethodID stream_at_most_ = nullptr, stream_set_ = nullptr;
+    jmethodID route_track_ = nullptr, arm_track_ = nullptr, disarm_track_ = nullptr;
     std::function<void()> check_;
 };
 
@@ -787,7 +819,18 @@ jlong core_open(JNIEnv* env, jclass, jstring files, jstring cache, jstring tree,
     c.roots = &b->roots;
     c.lease_ms = lease_ms;
     c.offers = uint8_t(offers);
-    c.stream = []() { return fp::make_aaudio_stream(); };
+    bool sles = android_get_device_api_level() < __ANDROID_API_O_MR1__;
+    fd::log_info("funeplayer: output stream %s\n", sles ? "opensl" : "aaudio");
+    if (sles) {
+        fp::SlesHost h;
+        h.attach = [vm]() -> void* { return env_of(vm); };
+        h.route = [b](void* routing, int32_t device) { return b->up.route_track(routing, device); };
+        h.arm = [b](void* routing, int64_t handle, int32_t gen) { return b->up.arm_track(routing, handle, gen); };
+        h.disarm = [b](void* routing, int64_t handle) { b->up.disarm_track(routing, handle); };
+        c.stream = [h]() { return fp::make_opensl_stream(h); };
+    } else {
+        c.stream = []() { return fp::make_aaudio_stream(); };
+    }
     c.clock = boot_ns;
     c.host = b;
     c.drop_root = [b](uint32_t root) { b->fs.drop_root(root); };
@@ -1022,6 +1065,11 @@ void core_mounted(JNIEnv* env, jclass, jlong handle, jintArray roots)
     bound(handle)->core->mounted(root_ids(env, roots));
 }
 
+void core_track_routed(JNIEnv*, jclass, jlong handle, jint gen, jint id)
+{
+    fp::opensl_routed(int64_t(handle), int32_t(gen), int32_t(id));
+}
+
 const JNINativeMethod kMethods[] = {
     {"open", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLnet/seilent/funeplayer/engine/JniHost;I)J",
      reinterpret_cast<void*>(core_open)},
@@ -1052,6 +1100,7 @@ const JNINativeMethod kMethods[] = {
     {"photoKept", "(JLjava/lang/String;JII)[J", reinterpret_cast<void*>(core_photo_kept)},
     {"photoFile", "(JLjava/lang/String;JII)[J", reinterpret_cast<void*>(core_photo_file)},
     {"photoCredits", "(J)[B", reinterpret_cast<void*>(core_photo_credits)},
+    {"trackRouted", "(JII)V", reinterpret_cast<void*>(core_track_routed)},
 };
 
 }

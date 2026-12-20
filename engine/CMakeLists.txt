@@ -124,7 +124,7 @@ list(REMOVE_ITEM set_src ${fo}/audio/src/aac_core.cpp ${fo}/audio/src/aac_fdk.cp
 set(own_src ${an}/dec_drmp3.cpp ${an}/dec_mac.cpp ${an}/sinkgain.cpp ${an}/aaudio_sink.cpp ${an}/volume.cpp
     ${an}/saf_source.cpp ${an}/saf_treefs.cpp ${an}/ghost_fs.cpp ${an}/deleter.cpp ${an}/crashrec.cpp)
 if(ANDROID)
-    list(APPEND own_src ${an}/aac_mediacodec.cpp ${an}/aaudio_stream.cpp)
+    list(APPEND own_src ${an}/aac_mediacodec.cpp ${an}/aaudio_stream.cpp ${an}/opensl_stream.cpp)
 endif()
 list(APPEND own_src ${an}/wire.cpp ${an}/cardart.cpp ${an}/shelf.cpp ${an}/core.cpp ${an}/eqimport.cpp
     ${an}/eqstate.cpp)
@@ -161,7 +161,7 @@ set_property(SOURCE ${an}/dec_mac.cpp APPEND PROPERTY COMPILE_DEFINITIONS ${mac_
 set_property(SOURCE ${an}/core.cpp APPEND PROPERTY COMPILE_OPTIONS -Werror=switch)
 
 if(ANDROID)
-    target_link_libraries(funeset INTERFACE mediandk log dl)
+    target_link_libraries(funeset INTERFACE mediandk OpenSLES log dl)
     set(hidden -fvisibility=hidden -fvisibility-inlines-hidden)
     target_compile_options(funeset PRIVATE ${hidden})
     target_compile_definitions(funeset PRIVATE $<$<CONFIG:Debug>:FP_ENGINE_LOG>)
