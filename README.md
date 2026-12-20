@@ -3,7 +3,7 @@
 Launcher and music player for Android DAPs, built on the [funeOS](https://github.com/seilent/funeos) audio engine. Set
 it as home, or use it only as a player.
 
-Android 8.1 and up, arm64-v8a and armeabi-v7a.
+Android 7.0 and up, arm64-v8a and armeabi-v7a.
 
 [Download](https://github.com/seilent/funePLAY/releases/latest) |
 [Release notes](https://github.com/seilent/funePLAY/releases) |
