@@ -161,7 +161,7 @@ set_property(SOURCE ${an}/dec_mac.cpp APPEND PROPERTY COMPILE_DEFINITIONS ${mac_
 set_property(SOURCE ${an}/core.cpp APPEND PROPERTY COMPILE_OPTIONS -Werror=switch)
 
 if(ANDROID)
-    target_link_libraries(funeset INTERFACE mediandk aaudio log dl)
+    target_link_libraries(funeset INTERFACE mediandk log dl)
     set(hidden -fvisibility=hidden -fvisibility-inlines-hidden)
     target_compile_options(funeset PRIVATE ${hidden})
     target_compile_definitions(funeset PRIVATE $<$<CONFIG:Debug>:FP_ENGINE_LOG>)

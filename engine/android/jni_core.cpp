@@ -8,6 +8,7 @@
 #include <memory>
 #include <pthread.h>
 #include <string>
+#include <sys/prctl.h>
 #include <unistd.h>
 #include <vector>
 
@@ -765,7 +766,7 @@ jlong core_open(JNIEnv* env, jclass, jstring files, jstring cache, jstring tree,
 #ifdef FP_CHECK_UPCALLS
     b->up.set_check([b]() {
         char name[16] = {};
-        pthread_getname_np(pthread_self(), name, sizeof name);
+        prctl(PR_GET_NAME, name);
         bool usb = !strcmp(name, "fp-usb");
         if (usb || (b->core && b->core->on_output_thread())) {
             fd::log_info("funeplayer: upcall on %s\n", usb ? "fp-usb" : "fd-output");
