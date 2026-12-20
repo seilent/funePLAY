@@ -32,7 +32,7 @@ android {
 
     defaultConfig {
         applicationId = "net.seilent.funeplayer"
-        minSdk = 27
+        minSdk = 24
         targetSdk = 36
         versionCode = 5
         versionName = "0.2.2"
