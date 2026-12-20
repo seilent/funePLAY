@@ -4,7 +4,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
@@ -20,6 +19,8 @@ import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.SimpleBasePlayer.MediaItemData
 import androidx.media3.common.SimpleBasePlayer.PositionSupplier
 import androidx.media3.common.SimpleBasePlayer.State
+import androidx.media3.common.audio.AudioFocusRequestCompat
+import androidx.media3.common.audio.AudioManagerCompat
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.session.LibraryResult
@@ -52,7 +53,6 @@ import net.seilent.funeplayer.wire.Answer
 import net.seilent.funeplayer.wire.Call
 import net.seilent.funeplayer.wire.Query
 import java.io.IOException
-import android.media.AudioAttributes as PlatformAttributes
 
 @OptIn(markerClass = [UnstableApi::class])
 class EnginePlayer(
@@ -77,7 +77,7 @@ class EnginePlayer(
     private val window = MutableStateFlow<Window?>(null)
     private var reading: Read? = null
     private var skipping = false
-    private var request: AudioFocusRequest? = null
+    private var request: AudioFocusRequestCompat? = null
     private var playing = false
     private var transient = false
     private var ducked = false
@@ -317,7 +317,7 @@ class EnginePlayer(
     private fun started() {
         transient = false
         val r = request ?: focusRequest()
-        if (audio.requestAudioFocus(r) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+        if (AudioManagerCompat.requestAudioFocus(audio, r) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
             request = null
             pauseFor(Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS)
             return
@@ -341,7 +341,7 @@ class EnginePlayer(
     }
 
     private fun abandon() {
-        request?.let { audio.abandonAudioFocusRequest(it) }
+        request?.let { AudioManagerCompat.abandonAudioFocusRequest(audio, it) }
         request = null
         ducked = false
         duck()
@@ -358,11 +358,12 @@ class EnginePlayer(
         engine.duck(ducked)
     }
 
-    private fun focusRequest(): AudioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-        .setAudioAttributes(PlatformAttributes.Builder().setUsage(PlatformAttributes.USAGE_MEDIA).setContentType(PlatformAttributes.CONTENT_TYPE_MUSIC).build())
-        .setWillPauseWhenDucked(true)
-        .setOnAudioFocusChangeListener(this, handler)
-        .build()
+    private fun focusRequest(): AudioFocusRequestCompat =
+        AudioFocusRequestCompat.Builder(AudioManagerCompat.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(MUSIC)
+            .setWillPauseWhenDucked(true)
+            .setOnAudioFocusChangeListener(this, handler)
+            .build()
 
     private fun keyOf(s: PlayerState, ready: Long = engine.ready.value) = Key(s.queueRevision, s.index, s.queueSize, s.track, ready)
 

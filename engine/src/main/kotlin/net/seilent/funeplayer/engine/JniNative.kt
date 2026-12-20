@@ -16,6 +16,7 @@ import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.util.Log
+import androidx.core.content.ContextCompat
 import net.seilent.funekit.api.ArtRef
 import net.seilent.funekit.api.Expired
 import net.seilent.funekit.api.PlayerState
@@ -97,7 +98,7 @@ class JniNative(context: Context, leaseMs: Long, gates: OfferGates) : Native, Ou
             addAction(STREAM_MUTE_CHANGED)
         }
         val level = Level()
-        context.registerReceiver(level, volume, null, null, Context.RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(context, level, volume, null, null, ContextCompat.RECEIVER_NOT_EXPORTED)
         level.push()
     }
 

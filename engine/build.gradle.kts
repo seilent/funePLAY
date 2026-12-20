@@ -119,5 +119,6 @@ dependencies {
     implementation("net.seilent.funekit:core")
     implementation("net.seilent.funekit:artist")
     implementation(libs.media3.session)
+    implementation(libs.androidx.core)
     debugImplementation("net.seilent.funekit:fake")
 }

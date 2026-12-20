@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.view.KeyEvent
 import androidx.annotation.OptIn
 import androidx.media3.common.Player
@@ -22,8 +23,14 @@ object PlaybackIntents {
     fun next(context: Context): PendingIntent =
         PlaybackPendingIntentBuilder(context, Player.COMMAND_SEEK_TO_NEXT, PlaybackService::class.java).build()
 
-    fun play(context: Context): PendingIntent =
-        PendingIntent.getForegroundService(context, KeyEvent.KEYCODE_MEDIA_PLAY, key(context, KeyEvent.KEYCODE_MEDIA_PLAY), FLAGS)
+    fun play(context: Context): PendingIntent {
+        val i = key(context, KeyEvent.KEYCODE_MEDIA_PLAY)
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            PendingIntent.getForegroundService(context, KeyEvent.KEYCODE_MEDIA_PLAY, i, FLAGS)
+        } else {
+            PendingIntent.getService(context, KeyEvent.KEYCODE_MEDIA_PLAY, i, FLAGS)
+        }
+    }
 
     fun pauseForward(context: Context): Intent = key(context, KeyEvent.KEYCODE_MEDIA_PAUSE)
 

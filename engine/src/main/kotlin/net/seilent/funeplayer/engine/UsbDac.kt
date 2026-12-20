@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.PowerManager
+import androidx.core.content.ContextCompat
 import java.util.concurrent.ConcurrentHashMap
 
 class UsbIf(val number: Int, val cls: Int, val subclass: Int, val isoOut: Boolean)
@@ -335,7 +336,8 @@ class AndroidUsbPort(context: Context) : UsbPort {
                 addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
                 addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
             }
-            context.registerReceiver(receiver, filter, null, Handler(t.looper), Context.RECEIVER_NOT_EXPORTED)
+            val on = Handler(t.looper)
+            ContextCompat.registerReceiver(context, receiver, filter, null, on, ContextCompat.RECEIVER_NOT_EXPORTED)
             return t
         }
 

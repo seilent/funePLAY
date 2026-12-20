@@ -6,6 +6,7 @@ import android.graphics.ColorSpace
 import android.graphics.Matrix
 import android.graphics.PointF
 import android.media.FaceDetector
+import android.os.Build
 import net.seilent.funekit.artist.Codec
 import net.seilent.funekit.artist.Picture
 import net.seilent.funekit.artist.Rect
@@ -32,7 +33,9 @@ class BitmapCodec(private val log: (String) -> Unit = {}) : Codec {
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.ARGB_8888
-            if (srgb) inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
+            if (srgb && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
+            }
         }
         val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
         val side = maxOf(decoded.width, decoded.height)

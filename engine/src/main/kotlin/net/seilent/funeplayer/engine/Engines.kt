@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
@@ -140,10 +141,13 @@ object Engines {
             override fun onAvailable(network: Network) {
                 up.set(true)
                 f.online()
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) meter(net.getNetworkCapabilities(network))
             }
 
-            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                val now = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = meter(caps)
+
+            private fun meter(caps: NetworkCapabilities?) {
+                val now = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true
                 if (!unmetered.getAndSet(now) && now) photos.onUnmetered()
             }
 

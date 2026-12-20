@@ -15,13 +15,13 @@ import net.seilent.funekit.artist.ListenBrainz
 import net.seilent.funekit.artist.Scrobbler
 import net.seilent.funekit.artist.Sent
 import net.seilent.funekit.artist.SignIn
-import net.seilent.funekit.artist.addLog
 import net.seilent.funekit.api.ScrobbleService
 import net.seilent.funekit.api.ScrobbleView
+import net.seilent.funekit.core.Host
+import net.seilent.funekit.core.Zone
 import net.seilent.funeplayer.artist.PlayerHost
 import java.io.File
 import java.io.IOException
-import java.time.ZoneId
 
 class Scrobbles(
     private val prefs: SharedPreferences,
@@ -29,7 +29,7 @@ class Scrobbles(
     http: Http,
     private val pair: AppPair,
     version: String,
-    private val zone: () -> ZoneId = { ZoneId.systemDefault() },
+    private val zone: () -> Zone = { Host.sys.zone() },
     private val now: () -> Long = { System.currentTimeMillis() },
     dirSync: (File) -> Unit = { syncDir(it) },
     private val log: (String) -> Unit = {},
@@ -41,8 +41,8 @@ class Scrobbles(
     private var pendingError: Pair<String, String>? = null
     private var listenBrainzNote = ""
     private val scrobbler = Scrobbler(
-        dir, http, ::accounts, pair, PlayerHost.agent(version), clock = now, reauth = ::expired, dirSync = dirSync, lastFmBase = lastFmBase,
-        listenBrainzBase = listenBrainzBase, log = log,
+        dir.path, http, ::accounts, pair, PlayerHost.agent(version), clock = now, reauth = ::expired,
+        dirSync = { dirSync(File(it)) }, lastFmBase = lastFmBase, listenBrainzBase = listenBrainzBase, log = log,
     )
 
     @Volatile
