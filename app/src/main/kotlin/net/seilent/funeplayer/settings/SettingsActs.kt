@@ -43,6 +43,7 @@ import net.seilent.funeplayer.AppUpdate
 import net.seilent.funeplayer.BuildConfig
 import net.seilent.funeplayer.DreamSettings
 import net.seilent.funeplayer.HomeRole
+import net.seilent.funeplayer.PlayerLink
 import net.seilent.funeplayer.R
 import net.seilent.funeplayer.client.Artists
 import net.seilent.funeplayer.client.LyricFetch
@@ -349,6 +350,7 @@ fun rowOf(p: SettingsPick): ArtRow = ArtRow(p.name, p.line, p.key, p.at, p.kind)
 
 class SettingsActs(
     private val run: (suspend () -> Unit) -> Unit,
+    private val lasting: (suspend () -> Unit) -> Unit,
     private val later: (suspend () -> Unit) -> Unit = run,
     private val library: () -> Library?,
     private val info: () -> SettingsInfo,
@@ -582,9 +584,10 @@ class SettingsActs(
         }
     }
 
-    private fun offer(what: String, block: suspend () -> Unit) = run { whenOffered(log, what, block) }
+    private fun offer(what: String, go: (suspend () -> Unit) -> Unit = run, block: suspend () -> Unit) =
+        go { whenOffered(log, what, block) }
 
-    private fun feature(what: String, block: suspend () -> Unit) = run {
+    private fun feature(what: String, go: (suspend () -> Unit) -> Unit = run, block: suspend () -> Unit) = go {
         try {
             block()
         } catch (e: Disconnected) {
@@ -848,7 +851,7 @@ class SettingsActs(
                 }
             }
             SettingKey.LyricsOnline -> lyrics()?.let { l -> feature("lyrics online") { l.setFetch(i == 1) } }
-            SettingKey.ArtistPhoto -> photos()?.let { p -> feature("artist photo") { p.setOn(i == 1) } }
+            SettingKey.ArtistPhoto -> photos()?.let { p -> feature("artist photo", lasting) { p.setOn(i == 1) } }
             SettingKey.LastFm -> scrobbling()?.let { sc -> feature("scrobbling") { sc.enable(ScrobbleService.LastFm, i == 1) } }
             SettingKey.ListenBrainz -> scrobbling()?.let { sc -> feature("scrobbling") { sc.enable(ScrobbleService.ListenBrainz, i == 1) } }
             SettingKey.MadeUp -> pickedMadeUp(i)?.takeIf { it != info().madeUp }?.let(madeUp)
@@ -865,11 +868,15 @@ class SettingsActs(
             SettingKey.Resume -> {
                 val r = pickedResume(i) ?: return
                 val m = modes() ?: return
-                feature("resume") { m.set(m.prefs.value.copy(resume = r)) }
+                feature("resume", lasting) { m.set(m.prefs.value.copy(resume = r)) }
             }
             else -> {
                 val st = settings() ?: return
-                st.sound.value.withPick(key, i)?.let { then -> offer("sound") { st.update(then) } }
+                val go = when (key) {
+                    SettingKey.VolumeStep, SettingKey.PowerOnVolume, SettingKey.XFade -> lasting
+                    else -> run
+                }
+                st.sound.value.withPick(key, i)?.let { then -> offer("sound", go) { st.update(then) } }
             }
         }
     }
@@ -1095,6 +1102,7 @@ fun rememberSettingsActs(
     val built = remember(context, scope) {
         SettingsActs(
             run = { b -> scope.launch(FailFast) { b() } },
+            lasting = { b -> PlayerLink.scope.launch(FailFast) { b() } },
             later = { b -> scope.launch { b() } },
             library = { src?.library },
             info = { now },

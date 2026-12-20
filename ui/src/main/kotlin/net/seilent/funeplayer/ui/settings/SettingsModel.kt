@@ -495,9 +495,18 @@ fun rescanValue(info: SettingsInfo): String = when {
 }
 
 private val INSTANT_KEYS = setOf(SettingKey.Priority, SettingKey.MaxVolume, SettingKey.DsdOutput, SettingKey.Crossfeed, SettingKey.Tube, SettingKey.Width, SettingKey.ReplayGain, SettingKey.PlayThrough, SettingKey.Background, SettingKey.Artists)
+private val PREVIEW_KEYS = setOf(
+    SettingKey.VolumeStep, SettingKey.PowerOnVolume, SettingKey.XFade, SettingKey.Resume, SettingKey.Clock,
+    SettingKey.BatteryPercent, SettingKey.StatusVolume, SettingKey.Saver, SettingKey.ScreenLock,
+    SettingKey.SaverLyricsScene, SettingKey.SaverBlur, SettingKey.NowPlayingWhenIdle, SettingKey.Quickplay,
+    SettingKey.ArtistPhoto, SettingKey.NavBar, SettingKey.Gestures, SettingKey.LyricsStyle, SettingKey.NoSynced,
+)
 
 private fun choice(key: SettingKey, title: String, words: List<String>, at: Int, value: String = words.getOrElse(at) { "" }, sub: String? = null): SettingRow =
-    SettingRow(key.name, title, value, SettingKind.Choice, sub, words, words, at = at, focus = max(0, at), instant = key in INSTANT_KEYS)
+    SettingRow(
+        key.name, title, value, SettingKind.Choice, sub, words, words, at = at, focus = max(0, at),
+        instant = key in INSTANT_KEYS, preview = key in PREVIEW_KEYS,
+    )
 
 private fun <T> choice(key: SettingKey, title: String, pairs: List<Pair<T, String>>, cur: T, sub: String? = null): SettingRow =
     choice(key, title, pairs.map { it.second }, pairs.indexOfFirst { it.first == cur }, sub = sub)
@@ -523,13 +532,19 @@ private fun powerWord(n: Int): String = if (n <= 0) LAST else n.toString()
 fun volumeStepRow(sound: Sound): SettingRow {
     val words = volumeSteps.map(::stepWord)
     val i = volumeSteps.indexOf(sound.volumeStep)
-    return SettingRow(SettingKey.VolumeStep.name, "volume step", stepWord(sound.volumeStep), SettingKind.Steps, null, words, words, at = i, focus = max(0, i))
+    return SettingRow(
+        SettingKey.VolumeStep.name, "volume step", stepWord(sound.volumeStep), SettingKind.Steps,
+        null, words, words, at = i, focus = max(0, i), preview = SettingKey.VolumeStep in PREVIEW_KEYS,
+    )
 }
 
 fun powerOnRow(sound: Sound): SettingRow {
     val words = powerOnSteps.map(::powerWord)
     val i = powerOnSteps.indexOf(sound.powerOnVolume)
-    return SettingRow(SettingKey.PowerOnVolume.name, "power on volume", powerWord(sound.powerOnVolume), SettingKind.Steps, null, words, words, at = i, focus = max(0, i))
+    return SettingRow(
+        SettingKey.PowerOnVolume.name, "power on volume", powerWord(sound.powerOnVolume), SettingKind.Steps,
+        null, words, words, at = i, focus = max(0, i), preview = SettingKey.PowerOnVolume in PREVIEW_KEYS,
+    )
 }
 
 fun balanceRow(sound: Sound): SettingRow {
@@ -544,7 +559,10 @@ fun crossfadeRow(sound: Sound): SettingRow {
     val words = steps.map { offOr(it, "s") }
     val i = steps.indexOf(s).takeIf { exact && it >= 0 }
     val near = steps.indexOf(steps.minByOrNull { abs(it - s) } ?: 0)
-    return SettingRow(SettingKey.XFade.name, "crossfade", offOr(s, "s"), SettingKind.Steps, null, words, words, at = i ?: -1, focus = i ?: near)
+    return SettingRow(
+        SettingKey.XFade.name, "crossfade", offOr(s, "s"), SettingKind.Steps,
+        null, words, words, at = i ?: -1, focus = i ?: near, preview = SettingKey.XFade in PREVIEW_KEYS,
+    )
 }
 
 private fun widthWord(w: Int): String = if (w == WIDTH_OFF) OFF else "$w%"

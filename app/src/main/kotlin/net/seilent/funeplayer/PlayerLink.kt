@@ -3,6 +3,7 @@ package net.seilent.funeplayer
 import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
@@ -20,6 +21,8 @@ object PlayerLink {
     private var context: Context? = null
 
     private val client: FuneClient by lazy { FuneClient(checkNotNull(context), Dispatchers.IO).also { it.bind() } }
+
+    val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     private val music: MusicSource by lazy {
         client.let {

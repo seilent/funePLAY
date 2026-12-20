@@ -239,6 +239,7 @@ import net.seilent.funekit.screens.settings.RescanId
 import net.seilent.funekit.screens.settings.RescanScreen
 import net.seilent.funekit.screens.settings.SETTINGS
 import net.seilent.funekit.screens.settings.SettingsId
+import net.seilent.funekit.screens.settings.SettingsModel
 import net.seilent.funekit.screens.settings.SettingsPage
 import net.seilent.funekit.screens.settings.SettingsScreen
 import net.seilent.funeplayer.ui.settings.ActSheet
@@ -246,6 +247,7 @@ import net.seilent.funeplayer.ui.settings.AppOffers
 import net.seilent.funeplayer.ui.settings.ArtTarget
 import net.seilent.funeplayer.ui.settings.Clock
 import net.seilent.funeplayer.ui.settings.Look
+import net.seilent.funeplayer.ui.settings.SettingKey
 import net.seilent.funeplayer.ui.settings.SettingsAct
 import net.seilent.funeplayer.ui.settings.SettingsApp
 import net.seilent.funeplayer.ui.settings.SettingsHome
@@ -1103,6 +1105,7 @@ internal fun LauncherPages(
             gate = inputGate,
             albumOf = musicHost::albumOf,
             found = musicHost::found,
+            gone = { o, _ -> musicHost.gone(o) },
         ) { t ->
             val sd = sidesNow
             movePaint.ends(t, sd.home(), sd.side(t.from), sd.side(t.to), sd.forms)
@@ -1270,9 +1273,11 @@ internal fun LauncherPages(
     DisposableEffect(saverKeys, musicHost) {
         saverKeys?.onKey = { musicHost.saverKey(it.press()) }
         saverKeys?.onLand = musicHost::saverLand
+        saverKeys?.onOff = musicHost::screenOff
         onDispose {
             saverKeys?.onKey = null
             saverKeys?.onLand = null
+            saverKeys?.onOff = null
         }
     }
     DisposableEffect(padKeys, musicHost) {
@@ -1289,7 +1294,10 @@ internal fun LauncherPages(
     }
     val turn = stack.turn
     val still = rest && stack.overlay == null && !stack.moving
-    LaunchedEffect(look.navBar, still) { if (still && look.navBar != rowLaid) onLaid(look.navBar) }
+    val navSheet = (stack.top as? Screen.Settings)?.let { models[it.entry] as? SettingsModel }?.editing ==
+        SettingKey.NavBar.name
+    val laidNow = rest && (stack.overlay == null || navSheet) && !stack.moving
+    LaunchedEffect(look.navBar, laidNow) { if (laidNow && look.navBar != rowLaid) onLaid(look.navBar) }
     LaunchedEffect(look.black, still, musicHost.saverShown) { if (still && !musicHost.saverShown) Ink.scheme = if (look.black) Scheme.Black else Scheme.Dark }
     val ime = WindowInsets.ime
     LaunchedEffect(rowLaid, musicHost.sceneShown, ime) {

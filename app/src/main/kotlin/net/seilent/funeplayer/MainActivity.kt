@@ -155,7 +155,10 @@ class MainActivity : ComponentActivity() {
                 }
                 idle.screen(intent.action == Intent.ACTION_SCREEN_ON, SystemClock.uptimeMillis())
                 if (intent.action == Intent.ACTION_SCREEN_ON) update?.due()
-                if (intent.action == Intent.ACTION_SCREEN_OFF) land()
+                if (intent.action == Intent.ACTION_SCREEN_OFF) {
+                    saverKeys.off()
+                    land()
+                }
             }
         }
         val f = IntentFilter(Intent.ACTION_SCREEN_OFF).apply {
