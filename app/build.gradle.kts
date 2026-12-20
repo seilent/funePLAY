@@ -368,7 +368,11 @@ val checkKeyguard = tasks.register("checkKeyguard")
 
 val keyguardShown = setOf("net.seilent.funeplayer.LockActivity")
 
-val keyguardAllowed = setOf("app/src/main/kotlin/net/seilent/funeplayer/Keyguard.kt requestDismissKeyguard")
+val keyguardAllowed = setOf(
+    "app/src/main/kotlin/net/seilent/funeplayer/Keyguard.kt requestDismissKeyguard",
+    "app/src/main/kotlin/net/seilent/funeplayer/Keyguard.kt FLAG_DISMISS_KEYGUARD",
+    "app/src/main/kotlin/net/seilent/funeplayer/LockActivity.kt FLAG_SHOW_WHEN_LOCKED",
+)
 
 val keyguardNames = listOf(
     "setShowWhenLocked", "FLAG_SHOW_WHEN_LOCKED", "FLAG_DISMISS_KEYGUARD", "setInheritShowWhenLocked",

@@ -1,6 +1,7 @@
 package net.seilent.funeplayer
 
 import android.graphics.Matrix
+import android.os.Build
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -8,6 +9,7 @@ import android.view.KeyboardShortcutGroup
 import android.view.Menu
 import android.view.MotionEvent
 import android.view.Window
+import androidx.annotation.RequiresApi
 import net.seilent.funekit.kit.stack.InputGate
 import net.seilent.funekit.screens.host.IdleClock
 import net.seilent.funeplayer.launcher.ui.InputDowns
@@ -44,6 +46,7 @@ internal fun gated(
 
     override fun onProvideKeyboardShortcuts(data: MutableList<KeyboardShortcutGroup>, menu: Menu?, deviceId: Int) = cb.onProvideKeyboardShortcuts(data, menu, deviceId)
 
+    @RequiresApi(Build.VERSION_CODES.O)
     override fun onPointerCaptureChanged(hasCapture: Boolean) = cb.onPointerCaptureChanged(hasCapture)
 }
 

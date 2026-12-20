@@ -19,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalView
+import androidx.core.content.res.ResourcesCompat
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -176,7 +177,7 @@ class ReadActivity : ComponentActivity() {
     private fun vert() {
         for ((name, id) in listOf("serif" to R.font.notoserifjp, "hans" to R.font.notosanshans_demilight)) {
             val plain = Paint(Paint.ANTI_ALIAS_FLAG).also {
-                it.typeface = resources.getFont(id)
+                it.typeface = ResourcesCompat.getFont(this, id)
                 it.textSize = VERT_PX
             }
             val twin = Paint(plain).also { it.fontFeatureSettings = VERT_FEATURES }
@@ -190,7 +191,11 @@ class ReadActivity : ComponentActivity() {
                 val rb = RectF()
                 a.computeBounds(ra, true)
                 b.computeBounds(rb, true)
-                val same = a.approximate(PATH_ERROR).contentEquals(b.approximate(PATH_ERROR))
+                val same = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    a.approximate(PATH_ERROR).contentEquals(b.approximate(PATH_ERROR)).toString()
+                } else {
+                    "skipped"
+                }
                 val expect = if (cp in vertSet) "alt" else "none"
                 Log.i(READ_TAG, "vert: sdk ${Build.VERSION.SDK_INT} face $name cp ${Integer.toHexString(cp)} expect $expect plain ${ra.toShortString()} twin ${rb.toShortString()} adv ${plain.measureText(s)} ${twin.measureText(s)} same $same")
             }

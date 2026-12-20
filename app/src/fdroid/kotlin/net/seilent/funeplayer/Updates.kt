@@ -2,8 +2,6 @@ package net.seilent.funeplayer
 
 import android.Manifest
 import android.app.AlarmManager
-import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
@@ -20,6 +18,9 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
+import androidx.core.app.NotificationChannelCompat
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import androidx.core.content.pm.PackageInfoCompat
@@ -262,9 +263,14 @@ class Updates(private val app: FuneApp, http: Http?) : AppUpdate {
     private fun allow() = set { it.copy(info = ALLOW, note = UpdateNote.NotAllowed) }
 
     override fun install() {
-        if (!app.packageManager.canRequestPackageInstalls()) {
+        if (!installsAllowed(app)) {
             allow()
-            if (front?.invoke(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${app.packageName}"))) != true) {
+            val ask = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${app.packageName}"))
+            } else {
+                Intent(Settings.ACTION_SECURITY_SETTINGS)
+            }
+            if (front?.invoke(ask) != true) {
                 Log.w(TAG, "update install: confirm not started")
                 end(INSTALL_FAILED)
             }
@@ -454,7 +460,8 @@ private object UpdateNotice {
 
     fun progress(c: Context, version: String, text: String, nonce: String) {
         val nm = manager(c) ?: return
-        nm.notify(ID, notice(c, version, text, nonce).setGroup(CHANNEL).setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY).build())
+        val n = notice(c, version, text, nonce).setGroup(CHANNEL)
+        nm.notify(ID, n.setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_SUMMARY).build())
     }
 
     fun clear(c: Context) {
@@ -468,15 +475,18 @@ private object UpdateNotice {
 
     private fun manager(c: Context): NotificationManager? {
         val nm = c.getSystemService(NotificationManager::class.java) ?: return null
-        nm.createNotificationChannel(NotificationChannel(CHANNEL, "App update", NotificationManager.IMPORTANCE_DEFAULT))
-        if (!nm.areNotificationsEnabled() || nm.getNotificationChannel(CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE) return null
+        val compat = NotificationManagerCompat.from(c)
+        val channel = NotificationChannelCompat.Builder(CHANNEL, NotificationManagerCompat.IMPORTANCE_DEFAULT)
+        compat.createNotificationChannel(channel.setName("App update").build())
+        val off = compat.getNotificationChannelCompat(CHANNEL)?.importance == NotificationManagerCompat.IMPORTANCE_NONE
+        if (!compat.areNotificationsEnabled() || off) return null
         return nm
     }
 
-    private fun notice(c: Context, title: String, text: String, nonce: String): Notification.Builder {
+    private fun notice(c: Context, title: String, text: String, nonce: String): NotificationCompat.Builder {
         val intent = Intent(c, MainActivity::class.java).setAction(AppUpdate.ACTION_UPDATE).putExtra(AppUpdate.EXTRA_NONCE, nonce)
         val open = PendingIntent.getActivity(c, REQUEST, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        return Notification.Builder(c, CHANNEL)
+        return NotificationCompat.Builder(c, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setContentTitle(title)
             .setContentText(text)

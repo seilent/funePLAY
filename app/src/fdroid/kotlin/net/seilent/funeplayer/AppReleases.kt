@@ -8,8 +8,9 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
-import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 
 class Asset(val name: String, val size: Long, val url: String, val digest: String?, val sha256Url: String?)
 
@@ -110,7 +111,7 @@ class AppReleases(
     private fun reset(h: Map<String, String>): Long {
         val now = System.currentTimeMillis()
         val wait = h["retry-after"]?.trim()?.toLongOrNull() ?: h["x-ratelimit-reset"]?.trim()?.toLongOrNull()?.let { at ->
-            val server = h["date"]?.let { d -> runCatching { ZonedDateTime.parse(d, DateTimeFormatter.RFC_1123_DATE_TIME).toEpochSecond() }.getOrNull() }
+            val server = h["date"]?.let { d -> runCatching { httpDate().parse(d)?.time?.div(1000) }.getOrNull() }
             at - (server ?: (now / 1000))
         } ?: return now + HOUR_MS
         return now + wait.coerceIn(0, HOUR_MS / 1000) * 1000
@@ -215,12 +216,15 @@ class AppReleases(
         const val LATER = "server busy"
         const val OFFLINE = "no network"
         const val CHECK_FAILED = "check failed"
+        private const val HTTP_DATE = "EEE, dd MMM yyyy HH:mm:ss zzz"
 
         fun failure(e: Throwable) = when (e) {
             is ReleaseOffline -> OFFLINE
             is ReleaseRefused -> e.message ?: CHECK_FAILED
             else -> CHECK_FAILED
         }
+
+        private fun httpDate() = SimpleDateFormat(HTTP_DATE, Locale.US).apply { timeZone = TimeZone.getTimeZone("GMT") }
 
         private fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
 

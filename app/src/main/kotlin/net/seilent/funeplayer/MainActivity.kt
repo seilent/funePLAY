@@ -118,6 +118,7 @@ class MainActivity : ComponentActivity() {
         bars.created(this)
         Platform.systemBars(this, bars.shown)
         multi = isInMultiWindowMode
+        addOnMultiWindowModeChangedListener { multi = it.isInMultiWindowMode }
         onBackPressedDispatcher.addCallback(this, root)
         rootState()
         if (start.settings) HomeRole.settings(this)
@@ -231,7 +232,7 @@ class MainActivity : ComponentActivity() {
         update?.let { u ->
             u.front = { open(it) }
             u.askNotify = { lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && !bars.scene && askNotice() }
-            u.resumed(packageManager.canRequestPackageInstalls())
+            u.resumed(installsAllowed(this))
         }
     }
 
@@ -266,11 +267,6 @@ class MainActivity : ComponentActivity() {
         idle.focus(hasFocus, SystemClock.uptimeMillis())
         if (hasFocus && Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) Platform.systemBars(this, bars.shown)
         if (hasFocus) check()
-    }
-
-    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
-        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
-        multi = isInMultiWindowMode
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {

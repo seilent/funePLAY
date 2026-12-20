@@ -19,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import net.seilent.funekit.api.Settings
 import net.seilent.funekit.api.engine.Output
@@ -27,6 +28,7 @@ import net.seilent.funekit.api.engine.Sound
 import net.seilent.funeplayer.ui.settings.AppOffers
 
 private const val ASK = "net.seilent.funeplayer.USB_ASK"
+private const val NOT_EXPORTED = ContextCompat.RECEIVER_NOT_EXPORTED
 private const val PREFS = "usb_ask"
 private const val WARNED = "dop warned "
 private const val DENIED = "denied "
@@ -176,7 +178,7 @@ fun rememberUsbAsks(settings: Settings?, offered: Boolean, asker: UsbAsker? = nu
     }
     DisposableEffect(asks) {
         val r = asks?.receiver()
-        if (r != null) context.registerReceiver(r, IntentFilter(ASK), Context.RECEIVER_NOT_EXPORTED)
+        if (r != null) ContextCompat.registerReceiver(context, r, IntentFilter(ASK), NOT_EXPORTED)
         onDispose { if (r != null) context.unregisterReceiver(r) }
     }
     LifecycleResumeEffect(asks, settings) {

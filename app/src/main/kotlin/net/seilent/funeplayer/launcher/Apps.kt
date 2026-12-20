@@ -251,6 +251,7 @@ class Apps internal constructor(private val context: Context, private val handle
     }
 
     private fun shortcuts(app: AppEntry): List<AppShortcut> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N_MR1) return emptyList()
         val user = users.getUserForSerialNumber(app.user) ?: return emptyList()
         val q = LauncherApps.ShortcutQuery().setPackage(app.pkg).setActivity(ComponentName(app.pkg, app.cls))
             .setQueryFlags(LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST)
@@ -266,6 +267,7 @@ class Apps internal constructor(private val context: Context, private val handle
     }
 
     fun startShortcut(app: AppEntry, id: String, bounds: Rect?): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N_MR1) return false
         val user = users.getUserForSerialNumber(app.user) ?: return false
         return try {
             launcher.startShortcut(app.pkg, id, bounds, null, user)
@@ -358,7 +360,7 @@ class Apps internal constructor(private val context: Context, private val handle
         internal fun square(icon: Drawable, size: Int): Bitmap {
             val b = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
             val c = Canvas(b)
-            if (icon is AdaptiveIconDrawable) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && icon is AdaptiveIconDrawable) {
                 val viewport = 1f / (1 + 2 * AdaptiveIconDrawable.getExtraInsetFraction())
                 val half = (size / (viewport * 2)).toInt()
                 val mid = size / 2

@@ -16,7 +16,7 @@ import net.seilent.funekit.drive.Entry
 import net.seilent.funeplayer.PlayerLink
 import net.seilent.funeplayer.client.FuneClient
 import net.seilent.funeplayer.wire.HandHit
-import java.util.Base64
+import kotlin.io.encoding.Base64
 
 private const val REPLY = "r"
 private const val PICK = "lyricpick"
@@ -30,6 +30,7 @@ private const val NONE = "none"
 private const val NO_TRACK = "no track"
 private const val TIMEOUT = "timeout"
 private const val FAULT = "fault"
+private val URL = Base64.UrlSafe.withPadding(Base64.PaddingOption.PRESENT_OPTIONAL)
 
 class DriveEntry : ContentProvider() {
     override fun onCreate(): Boolean = true
@@ -81,7 +82,7 @@ class DriveEntry : ContentProvider() {
         return if (read.encodeToByteArray().contentEquals(bytes(want))) SAME else DIFFERS
     }
 
-    private fun bytes(value: String?): ByteArray = Base64.getUrlDecoder().decode(value.orEmpty())
+    private fun bytes(value: String?): ByteArray = URL.decode(value.orEmpty())
 
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = throw UnsupportedOperationException("query")
 

@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
@@ -82,6 +83,7 @@ class LockActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) showWhenLocked()
         lockLog("lock: created")
         if (savedInstanceState == null && late()) return
         keys.press = { d -> took = state.volume(d) }
@@ -131,6 +133,7 @@ class LockActivity : ComponentActivity() {
 
     override fun onDestroy() {
         pad.dispose()
+        keyguard.cancel()
         super.onDestroy()
     }
 
@@ -138,6 +141,7 @@ class LockActivity : ComponentActivity() {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus) pad.stop()
         if (hasFocus && Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) Platform.systemBars(this, false)
+        keyguard.focused(hasFocus)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
@@ -160,8 +164,11 @@ class LockActivity : ComponentActivity() {
     internal fun opened() {
         lockLog("lock: opened")
         val k = keyguard
-        under = k.locked
-        if (k.locked) dismiss(k, true) else close()
+        val locked = k.locked
+        under = locked
+        val system = locked && !k.asks && k.secure
+        if (system) lockLog("lock: secure, to the system keyguard")
+        if (locked && !system) dismiss(k, true) else close()
     }
 
     private fun late(): Boolean {
@@ -172,6 +179,7 @@ class LockActivity : ComponentActivity() {
     }
 
     private fun screenOff() {
+        keyguard.cancel()
         pending = false
         shown = false
         state.screenOff()
@@ -205,6 +213,9 @@ class LockActivity : ComponentActivity() {
 
     @Suppress("DEPRECATION")
     private fun noTransition() = overridePendingTransition(0, 0)
+
+    @Suppress("DEPRECATION")
+    private fun showWhenLocked() = window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED)
 
     private fun interactive(): Boolean = getSystemService(PowerManager::class.java).isInteractive
 

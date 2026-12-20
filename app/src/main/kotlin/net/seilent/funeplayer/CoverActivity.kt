@@ -65,6 +65,7 @@ class CoverActivity : ComponentActivity() {
         bars.created(this)
         Platform.systemBars(this, bars.shown)
         multi = isInMultiWindowMode
+        addOnMultiWindowModeChangedListener { multi = it.isInMultiWindowMode }
         setContent {
             val quickplay = remember { { _: CoroutineScope -> PlayerLink.quickplay(this) } }
             val music: suspend () -> MusicSource = remember { { PlayerLink.music(this) } }
@@ -99,11 +100,6 @@ class CoverActivity : ComponentActivity() {
         if (intent.action == CoverLaunch.NOW_PLAYING) ask = CoverLaunch.clock()
         if (CoverLaunch.other(intent, false)) otherAsk = CoverLaunch.clock()
         mark()
-    }
-
-    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
-        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
-        multi = isInMultiWindowMode
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
