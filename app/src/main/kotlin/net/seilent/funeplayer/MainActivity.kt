@@ -30,6 +30,9 @@ import kotlinx.coroutines.CoroutineScope
 import net.seilent.funekit.Platform
 import net.seilent.funekit.kit.Toast
 import net.seilent.funekit.kit.stack.InputGate
+import net.seilent.funekit.kit.stack.KeyCode
+import net.seilent.funekit.kit.stack.PadKey
+import net.seilent.funekit.kit.stack.padKeyOf
 import net.seilent.funekit.screens.host.IdleClock
 import net.seilent.funeplayer.client.Artists
 import net.seilent.funeplayer.client.Deletes
@@ -38,8 +41,10 @@ import net.seilent.funeplayer.client.Photos
 import net.seilent.funeplayer.client.Scans
 import net.seilent.funeplayer.launcher.AppQuickplay
 import net.seilent.funeplayer.launcher.Apps
+import net.seilent.funeplayer.launcher.ui.InputDowns
 import net.seilent.funeplayer.launcher.ui.Launcher
 import net.seilent.funeplayer.launcher.ui.LauncherModels
+import net.seilent.funeplayer.launcher.ui.PadKeys
 import net.seilent.funeplayer.launcher.ui.PlayKeys
 import net.seilent.funeplayer.launcher.ui.SaverKeys
 import net.seilent.funeplayer.launcher.ui.VolumeKeys
@@ -59,10 +64,14 @@ class MainActivity : ComponentActivity() {
     private var shownOn = 0
     private var marked = false
     private var forwarded = false
-    private val gate = InputGate()
+    private val gate = InputGate().apply {
+        backCodes += (KeyCode.BUTTON_A..KeyCode.BUTTON_MODE).filter { padKeyOf(it) == PadKey.Back }
+    }
     internal val idle: IdleClock get() = (application as FuneApp).idle
     private val volumeKeys = VolumeKeys()
     internal val saverKeys = SaverKeys()
+    private val padKeys = PadKeys()
+    private val inputDowns = InputDowns()
     private val playKeys = PlayKeys()
     internal val bars = WindowBars()
     private var multi by mutableStateOf(false)
@@ -100,7 +109,7 @@ class MainActivity : ComponentActivity() {
         val restore = savedInstanceState != null && !start.safe && !(cold && home(intent))
         super.onCreate(if (restore) savedInstanceState else null)
         input = window.callback
-        window.callback = gated(window.callback, gate, idle, saverKeys)
+        window.callback = gated(window.callback, gate, idle, saverKeys, inputDowns)
         watchScreen()
         coreExtra(this, intent)
         safe = start.safe
@@ -121,9 +130,15 @@ class MainActivity : ComponentActivity() {
             val artists: suspend () -> Artists = remember { { PlayerLink.of(this).artists } }
             val lyricFetch: suspend () -> LyricFetch = remember { { PlayerLink.of(this).lyricFetch } }
             val seam = remember { launcherSeam(this) }
-            Launcher(remember { Apps.get(this) }, homes, safe, quickplay, music, photos, deletes, scans, lyricFetch, artists = artists, npAsk = npAsk, onNpTop = { npTop = it }, lyricsOther = otherAsk, onOther = { other = it }, updateAsk = updateAsk, started = started, gate = gate, volumeKeys = volumeKeys, idle = idle, saverKeys = saverKeys, playKeys = playKeys, inMultiWindow = multi, onToast = { toast = it }, seam = seam, onBars = {
-                if (bars.take(it)) Platform.systemBars(this, bars.shown)
-            }) {
+            Launcher(
+                remember { Apps.get(this) }, homes, safe, quickplay, music, photos, deletes, scans, lyricFetch,
+                artists = artists, npAsk = npAsk, onNpTop = { npTop = it }, lyricsOther = otherAsk,
+                onOther = { other = it }, updateAsk = updateAsk, started = started, gate = gate,
+                volumeKeys = volumeKeys, idle = idle, saverKeys = saverKeys, padKeys = padKeys, playKeys = playKeys,
+                inputDowns = inputDowns, inMultiWindow = multi, onToast = { toast = it }, seam = seam, onBars = {
+                    if (bars.take(it)) Platform.systemBars(this, bars.shown)
+                },
+            ) {
                 SafeHome.retry(this)
                 safe = false
             }
@@ -153,12 +168,15 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
-        volumeKeys.key(event) || playKeys.down(event, resources.configuration.navigation, npTop) || super.onKeyDown(keyCode, event)
+        volumeKeys.key(event) || padKeys.key(event) ||
+            playKeys.down(event, resources.configuration.navigation, npTop) || super.onKeyDown(keyCode, event)
 
     override fun onKeyLongPress(keyCode: Int, event: KeyEvent): Boolean = playKeys.long(event) || super.onKeyLongPress(keyCode, event)
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
-        volumeKeys.key(event) || playKeys.up(event) { getSystemService(AudioManager::class.java)?.dispatchMediaKeyEvent(it) } || super.onKeyUp(keyCode, event)
+        volumeKeys.key(event) || padKeys.key(event) ||
+            playKeys.up(event) { getSystemService(AudioManager::class.java)?.dispatchMediaKeyEvent(it) } ||
+            super.onKeyUp(keyCode, event)
 
     override fun onDestroy() {
         idle.resumed(false, SystemClock.uptimeMillis())

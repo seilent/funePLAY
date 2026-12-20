@@ -3,6 +3,7 @@ package net.seilent.funeplayer.launcher
 import android.graphics.Rect
 import android.net.Uri
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.future.await
 import kotlinx.coroutines.withContext
 import net.seilent.funekit.Roles
 import net.seilent.funekit.kit.cased
@@ -82,9 +83,8 @@ class AppActs(
 
     private var pending: Pair<String, CompletableFuture<List<AppShortcut>>>? = null
 
-    fun armed(app: AppEntry) {
-        pending = app.key to apps.shortcutsLater(app)
-    }
+    fun armed(app: AppEntry): Pair<String, CompletableFuture<List<AppShortcut>>> =
+        (app.key to apps.shortcutsLater(app)).also { pending = it }
 
     fun held(app: AppEntry, bounds: Rect?, fromTop: Boolean, renamed: (String) -> Unit): Boolean {
         val top = apps.top()
@@ -106,6 +106,14 @@ class AppActs(
         pending = null
         val rows = acts + shortcutRows(cuts)
         return open(sheetOf(app, rows), pick(app, bounds, rows, renamed)) != null
+    }
+
+    fun keyHeld(app: AppEntry, bounds: () -> Rect?, fromTop: Boolean, still: () -> Boolean, renamed: (String) -> Unit) {
+        val p = armed(app)
+        run {
+            p.second.handle { _, _ -> }.await()
+            if (pending === p && still()) held(app, bounds(), fromTop, renamed)
+        }
     }
 
     private fun shortcutRows(cuts: List<AppShortcut>?): List<Pair<String, Act>> = cuts.orEmpty().map { it.label to Act.Shortcut(it.id) }

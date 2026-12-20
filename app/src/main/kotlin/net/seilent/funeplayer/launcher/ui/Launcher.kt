@@ -124,6 +124,7 @@ import net.seilent.funekit.kit.rememberCovers
 import net.seilent.funekit.kit.roleStyle
 import net.seilent.funekit.kit.stack.InputGate
 import net.seilent.funekit.kit.stack.MovePaint
+import net.seilent.funekit.kit.stack.PadPress
 import net.seilent.funekit.kit.stack.PageKind
 import net.seilent.funekit.kit.stack.PageStack
 import net.seilent.funekit.kit.stack.Phase
@@ -539,7 +540,9 @@ internal fun Launcher(
     volumeKeys: VolumeKeys? = null,
     idle: IdleClock? = null,
     saverKeys: SaverKeys? = null,
+    padKeys: PadKeys? = null,
     playKeys: PlayKeys? = null,
+    inputDowns: InputDowns? = null,
     inMultiWindow: Boolean = false,
     onToast: (Toast) -> Unit = {},
     onBars: (Bars) -> Unit = {},
@@ -571,7 +574,9 @@ internal fun Launcher(
                 apps, quickplay, home, page, homes, safe, onRetry, music = music, photos = photos, deletes = deletes, scans = scans,
                 lyricFetch = lyricFetch, artists = artists, npScale = npScale, box = fits.boxPage.scale,
                 npSplit = split, cover = cover, npAsk = npAsk, onNpTop = onNpTop, lyricsOther = lyricsOther, onOther = onOther, updateAsk = updateAsk, started = started, gate = gate,
-                volumeKeys = volumeKeys, idle = idle, saverKeys = saverKeys, playKeys = playKeys, raw = bars.raw, laid = bars.nav, rowLaid = bars.row, onLaid = { rowLaid = it }, onToast = onToast, onBars = onBars,
+                volumeKeys = volumeKeys, idle = idle, saverKeys = saverKeys, padKeys = padKeys, playKeys = playKeys,
+                inputDowns = inputDowns, raw = bars.raw, laid = bars.nav, rowLaid = bars.row, onLaid = { rowLaid = it },
+                onToast = onToast, onBars = onBars,
                 bottomBar = bars.bottomBar, onMenu = seam.menu, onStack = seam.stack, onParts = seam.parts, homeScales = homeScales,
             )
         }
@@ -702,7 +707,9 @@ internal fun LauncherPages(
     prefs: Prefs = Prefs.of(LocalContext.current),
     idle: IdleClock? = null,
     saverKeys: SaverKeys? = null,
+    padKeys: PadKeys? = null,
     playKeys: PlayKeys? = null,
+    inputDowns: InputDowns? = null,
     raw: Nav,
     laid: Nav,
     rowLaid: Boolean = true,
@@ -952,6 +959,13 @@ internal fun LauncherPages(
 
         override fun homeFront(): Boolean = homeState.front
 
+        override fun homePad(p: PadPress, now: Long): Boolean = homeState.pad(p, now)
+
+        override val padFocus: Boolean get() = !cover
+
+        override fun pagePad(s: Screen, p: PadPress, now: Long): Boolean =
+            s == Screen.Drawer && hosts[0]?.stack?.phase == Phase.Rest && drawerNow?.state?.pad?.invoke(p, now) == true
+
         override val bottomBand: Boolean get() = (armBand && bottomBar) || look.gestures
 
         override val lyricsStyle: LyricsStyle get() = look.lyricsStyle
@@ -965,7 +979,10 @@ internal fun LauncherPages(
         override fun cancel(top: Screen?) {
             when (top) {
                 null -> homeState.cancel()
-                Screen.Drawer -> drawerNow?.touch?.endDrag()
+                Screen.Drawer -> drawerNow?.touch?.let { t ->
+                    t.aim?.let { t.toPx(it.to) }
+                    t.endDrag()
+                }
                 is Screen.Settings, is Screen.Music, is Screen.Eq, is Screen.Rescan, is Screen.ArtBrowse, is Screen.ArtPick -> Unit
             }
         }
@@ -1133,8 +1150,8 @@ internal fun LauncherPages(
     }
     DisposableEffect(stack) { onDispose { inputGate.dispose() } }
     musicHost.StackClock { t -> popKindOf(t, fromItem, keysNow, models) }
-    fun openSheet(sh: ActSheet): Overlay? {
-        val o = musicHost.openSheet(sh) { i -> sheetActs[0]?.picked(sh, i) ?: true }
+    fun openSheet(sh: ActSheet, unprompted: Boolean): Overlay? {
+        val o = musicHost.openSheet(sh, unprompted) { i -> sheetActs[0]?.picked(sh, i) ?: true }
         if (o != null) actSheet[0] = o.takeIf { sh.form == MenuForm.Sheet }
         if (o != null) rebuildDlg[0] = o.takeIf { SettingsAct.Rebuild in sh.acts }
         return o
@@ -1149,7 +1166,7 @@ internal fun LauncherPages(
         fits
     }
     val settingsActs = rememberSettingsActs(
-        scope, musicSource, settingsInfo, { openSheet(it) }, usbAsks,
+        scope, musicSource, settingsInfo, { sh, u -> openSheet(sh, u) }, usbAsks,
         onMadeUp = {
             useMadeUp(context, it)
             made = madeUp(context)
@@ -1258,6 +1275,10 @@ internal fun LauncherPages(
             saverKeys?.onLand = null
         }
     }
+    DisposableEffect(padKeys, musicHost) {
+        padKeys?.onKey = musicHost::pad
+        onDispose { padKeys?.onKey = null }
+    }
 
     val atHome = stack.top == null
     val rest = stack.phase == Phase.Rest
@@ -1337,7 +1358,7 @@ internal fun LauncherPages(
         if (downs != start) return@LaunchedEffect
         openSettings(SYSTEM)
         snapshotFlow { downs != start || (stack.top is Screen.Settings && stack.phase == Phase.Rest) }.first { it }
-        if (downs == start) settingsActs.act(SettingsAct.Update)
+        if (downs == start) settingsActs.act(SettingsAct.Update, unprompted = true)
     }
     LaunchedEffect(lyricsOther) {
         if (lyricsOther <= holder.otherHandled) return@LaunchedEffect
@@ -1501,6 +1522,18 @@ internal fun LauncherPages(
                     frozen = d.frozen,
                     leavesLit = { stack.moving },
                     onHold = { r, b -> r.app?.let { app -> appActs?.held(app, b, r.top) { name -> ds.state.follow = drawerKey(r) to name } } == true },
+                    onKeyHold = { r, b, focused ->
+                        val asked = inputDowns?.base
+                        val stays = {
+                            stack.top == Screen.Drawer && !stack.moving && !stack.taken && inputDowns?.count == asked &&
+                                lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                        }
+                        r.app?.let { app ->
+                            appActs?.keyHeld(app, b, r.top, { focused() && stays() }) { name ->
+                                ds.state.follow = drawerKey(r) to name
+                            }
+                        }
+                    },
                     onArm = { r -> r.app?.let { appActs?.armed(it) } },
                 )
             }

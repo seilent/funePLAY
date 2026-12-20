@@ -9,8 +9,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -42,6 +44,8 @@ import net.seilent.funekit.kit.ThumbFade
 import net.seilent.funekit.kit.ThumbLayer
 import net.seilent.funekit.kit.ThumbRect
 import net.seilent.funekit.kit.focusAfterScroll
+import net.seilent.funekit.kit.keyPage
+import net.seilent.funekit.kit.keyStep
 import net.seilent.funekit.kit.listRow
 import net.seilent.funekit.kit.listThumbOf
 import net.seilent.funekit.kit.pageGround
@@ -49,10 +53,14 @@ import net.seilent.funekit.kit.pxSize
 import net.seilent.funekit.kit.rememberLook
 import net.seilent.funekit.kit.rowInk
 import net.seilent.funekit.kit.scrub.edgeScrub
+import net.seilent.funekit.kit.stack.PadKey
+import net.seilent.funekit.kit.stack.PadKind
+import net.seilent.funekit.kit.stack.PadPress
 import net.seilent.funekit.kit.stack.PageLayer
 import net.seilent.funekit.kit.thumbProps
 import net.seilent.funekit.kit.tileGlowOf
 import net.seilent.funekit.kit.tileGlows
+import net.seilent.funekit.kit.touch.AimRunner
 import net.seilent.funekit.kit.touch.Arbiter
 import net.seilent.funekit.kit.touch.FuneList
 import net.seilent.funekit.kit.touch.ListTouch
@@ -172,7 +180,19 @@ class DrawerState {
     val shown = HashMap<AppEntry, ImageBitmap>()
     var composed = false
     var follow: Pair<String, String>? = null
-    private var rows: List<DrawerRow> = emptyList()
+    var pad: ((PadPress, Long) -> Boolean)? = null
+    var rows: List<DrawerRow> = emptyList()
+        private set
+    var aim by mutableIntStateOf(-1)
+        private set
+    var aims by mutableIntStateOf(0)
+        private set
+    var aimed = 0
+
+    fun aimTo(q: Int) {
+        aim = q
+        aims++
+    }
 
     fun reset(rows: List<DrawerRow>) {
         this.rows = rows
@@ -294,13 +314,39 @@ fun DrawerLayer(
     frozen: Boolean = !visible,
     leavesLit: () -> Boolean = { false },
     onHold: (DrawerRow, Rect?) -> Boolean = { _, _ -> false },
+    onKeyHold: (DrawerRow, () -> Rect?, () -> Boolean) -> Unit = { _, _, _ -> },
     onArm: (DrawerRow) -> Unit = {},
 ) {
     val s = d.s
     val g = d.geo
     val buckets = remember(rows) { drawerLetters(rows).let { a -> (0 until Section.count).filter { a[it] } } }
     val scrubs = live && buckets.isNotEmpty() && g.spec.topOf(rows.size) > g.bottom - g.top
-    SideEffect { d.st.refocus(rows, now()) }
+    SideEffect {
+        d.st.refocus(rows, now())
+        d.st.pad = pad@{ p, t ->
+            if (p.kind != PadKind.Press) return@pad false
+            val i = d.focus.row
+            val r = rows.getOrNull(i)
+            val skip = { n: Int -> rows[n].app == null }
+            when (p.key) {
+                PadKey.Up -> keyStep(-1, d.focus, touch, rows.size, t, d.press, skip = skip)?.let(d.st::aimTo)
+                PadKey.Down -> keyStep(1, d.focus, touch, rows.size, t, d.press, skip = skip)?.let(d.st::aimTo)
+                PadKey.L2 -> keyPage(-1, d.focus, touch, rows.size, t, d.press, skip = skip)?.let(d.st::aimTo)
+                PadKey.R2 -> keyPage(1, d.focus, touch, rows.size, t, d.press, skip = skip)?.let(d.st::aimTo)
+                PadKey.Accept -> if (r?.app != null) onLaunch(r.app, slotBounds(d, r, i, touch))
+                PadKey.Select -> if (r != null) onJump(r.letter)
+                PadKey.Context -> if (r?.app != null) {
+                    onKeyHold(r, { slotBounds(d, r, i, touch) }) { d.st.rows === rows && d.focus.row == i }
+                }
+                PadKey.Left, PadKey.Right -> Unit
+                else -> return@pad false
+            }
+            poke()
+            true
+        }
+    }
+    DisposableEffect(d.st) { onDispose { d.st.pad = null } }
+    DrawerAim(d.st, touch)
     val bar = remember(d, rows.size) { d.thumbAt(rows.size, 0) }
     val ids = remember(rows) { lazy { drawerIds(rows) } }
     val rowTap: (Int) -> Tap? = { i ->
@@ -360,6 +406,11 @@ fun DrawerLayer(
         }
         PageChrome(d.chrome, a, now, onPivot = {}, onHeader = if (live) onBack else null, leavesLit = leavesLit)
     }
+}
+
+@Composable
+private fun DrawerAim(st: DrawerState, t: ListTouch) {
+    AimRunner(st, st.aims, st.aimed, st.aim, t) { if (it > st.aimed) st.aimed = it }
 }
 
 private fun slotBounds(d: Drawer, r: DrawerRow, i: Int, touch: ListTouch): Rect? {

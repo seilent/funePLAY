@@ -352,7 +352,7 @@ class SettingsActs(
     private val later: (suspend () -> Unit) -> Unit = run,
     private val library: () -> Library?,
     private val info: () -> SettingsInfo,
-    private val open: (ActSheet) -> Overlay?,
+    private val open: (ActSheet, Boolean) -> Overlay?,
     private val tree: () -> Unit,
     private val grant: (Uri, Boolean) -> Unit,
     private val canWrite: (Uri) -> Boolean = { false },
@@ -410,9 +410,9 @@ class SettingsActs(
     private var target: ArtTarget? = null
     private var aboutCard: CardSpace? = null
 
-    private fun show(sh: ActSheet, kind: Live? = null) {
+    private fun show(sh: ActSheet, kind: Live? = null, unprompted: Boolean = false) {
         shown++
-        val o = open(sh)
+        val o = open(sh, unprompted)
         live = if (kind != null && o != null) o to kind else null
         owed = null
     }
@@ -594,7 +594,7 @@ class SettingsActs(
         }
     }
 
-    fun act(a: SettingsAct) {
+    fun act(a: SettingsAct, unprompted: Boolean = false) {
         when (a) {
             SettingsAct.Folders -> show(foldersSheet(info()))
             SettingsAct.About -> about()
@@ -676,7 +676,7 @@ class SettingsActs(
             SettingsAct.Withheld -> withheld()
             is SettingsAct.Word -> set(a.key, a.word)
             SettingsAct.Update -> info().update?.let { v ->
-                show(updateSheet(v), Live.Update)
+                show(updateSheet(v), Live.Update, unprompted)
                 update()?.check()
             }
             SettingsAct.UpdateCheck -> update()?.let { u -> if (!u.check()) toast(UPDATE_APP, BUSY) }
@@ -771,7 +771,7 @@ class SettingsActs(
         val p = photos() ?: return
         shown++
         live = null
-        val o = open(loadingSheet(t.name)) ?: return
+        val o = open(loadingSheet(t.name), false) ?: return
         o.back = {
             cancelPick()
             false
@@ -1033,7 +1033,7 @@ fun rememberSettingsActs(
     scope: CoroutineScope,
     source: MusicSource?,
     info: SettingsInfo,
-    open: (ActSheet) -> Overlay?,
+    open: (ActSheet, Boolean) -> Overlay?,
     asks: UsbAsks?,
     onMadeUp: (String) -> Unit = {},
     onNoBrowser: (Boolean) -> Unit = {},
@@ -1098,7 +1098,7 @@ fun rememberSettingsActs(
             later = { b -> scope.launch { b() } },
             library = { src?.library },
             info = { now },
-            open = { opener(it) },
+            open = { sh, u -> opener(sh, u) },
             tree = { pick.launch(null) },
             grant = { uri, write -> context.contentResolver.takePersistableUriPermission(uri, if (write) READ_WRITE else Intent.FLAG_GRANT_READ_URI_PERMISSION) },
             canWrite = { context.checkUriPermission(it, Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == PackageManager.PERMISSION_GRANTED },
