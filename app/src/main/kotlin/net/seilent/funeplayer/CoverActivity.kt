@@ -4,8 +4,10 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.Display
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.Window
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -17,12 +19,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CoroutineScope
 import net.seilent.funekit.Platform
 import net.seilent.funekit.kit.stack.InputGate
 import net.seilent.funeplayer.client.Photos
 import net.seilent.funeplayer.launcher.ui.Launcher
 import net.seilent.funeplayer.launcher.ui.LauncherModels
+import net.seilent.funeplayer.launcher.ui.PadVolume
 import net.seilent.funeplayer.launcher.ui.SaverKeys
 import net.seilent.funeplayer.launcher.ui.VolumeKeys
 import net.seilent.funekit.screens.music.MusicSource
@@ -39,6 +43,9 @@ class CoverActivity : ComponentActivity() {
     private val gate = InputGate()
     private val volumeKeys = VolumeKeys()
     private val saverKeys = SaverKeys()
+    private val pad = PadVolume(lifecycleScope, { SystemClock.uptimeMillis() }, false) { d ->
+        volumeKeys.press?.invoke(d)
+    }
     internal val bars = WindowBars()
     private var multi by mutableStateOf(false)
     private var input: Window.Callback? = null
@@ -69,13 +76,21 @@ class CoverActivity : ComponentActivity() {
         window.setBackgroundDrawable(null)
     }
 
-    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean = volumeKeys.key(event) || super.onKeyDown(keyCode, event)
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
+        volumeKeys.key(event) || pad.key(event) || super.onKeyDown(keyCode, event)
 
-    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean = volumeKeys.key(event) || super.onKeyUp(keyCode, event)
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
+        volumeKeys.key(event) || pad.key(event) || super.onKeyUp(keyCode, event)
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) pad.stop()
+        return super.dispatchTouchEvent(ev)
+    }
 
     override fun onDestroy() {
         input?.let { window.callback = it }
         gate.dispose()
+        pad.dispose()
         super.onDestroy()
     }
 
@@ -115,7 +130,10 @@ class CoverActivity : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (!hasFocus) return
+        if (!hasFocus) {
+            pad.stop()
+            return
+        }
         if (!offCover && Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) Platform.systemBars(this, bars.shown)
         check()
     }

@@ -8,6 +8,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
+import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
@@ -27,6 +28,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.ViewCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -44,6 +46,7 @@ import net.seilent.funekit.screens.lock.LockState
 import net.seilent.funeplayer.launcher.AudioVolume
 import net.seilent.funeplayer.launcher.Prefs
 import net.seilent.funeplayer.launcher.ui.BackdropInputs
+import net.seilent.funeplayer.launcher.ui.PadVolume
 import net.seilent.funeplayer.launcher.ui.VolumeKeys
 import net.seilent.funeplayer.launcher.ui.artistBackdrop
 import net.seilent.funeplayer.launcher.ui.clockText
@@ -64,6 +67,7 @@ class LockActivity : ComponentActivity() {
     private val keys = VolumeKeys()
     private val keyguard by lazy { Keyguard.of(this) }
     private val now: () -> Long = { SystemClock.uptimeMillis() }
+    private val pad = PadVolume(lifecycleScope, now, true) { d -> if (normal()) state.volume(d) }
     internal var under by mutableStateOf(false)
         private set
     internal var pending = false
@@ -125,14 +129,27 @@ class LockActivity : ComponentActivity() {
         if (slept) screenOff() else if (!pending) close()
     }
 
+    override fun onDestroy() {
+        pad.dispose()
+        super.onDestroy()
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) pad.stop()
         if (hasFocus && Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) Platform.systemBars(this, false)
     }
 
-    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean = volumeKey(event) || super.onKeyDown(keyCode, event)
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
+        volumeKey(event) || pad.key(event) || super.onKeyDown(keyCode, event)
 
-    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean = volumeKey(event) || super.onKeyUp(keyCode, event)
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
+        volumeKey(event) || pad.key(event) || super.onKeyUp(keyCode, event)
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) pad.stop()
+        return super.dispatchTouchEvent(ev)
+    }
 
     internal fun clock(): String = clockText(System.currentTimeMillis(), Look.of(Prefs.of(this).values.value).clock)
 
@@ -191,8 +208,10 @@ class LockActivity : ComponentActivity() {
 
     private fun interactive(): Boolean = getSystemService(PowerManager::class.java).isInteractive
 
+    private fun normal(): Boolean = getSystemService(AudioManager::class.java)?.mode == AudioManager.MODE_NORMAL
+
     private fun volumeKey(e: KeyEvent): Boolean {
-        if (getSystemService(AudioManager::class.java)?.mode != AudioManager.MODE_NORMAL) return false
+        if (!normal()) return false
         if (e.keyCode == early) {
             if (e.action == KeyEvent.ACTION_UP) early = KeyEvent.KEYCODE_UNKNOWN
             return false
