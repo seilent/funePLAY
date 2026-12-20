@@ -16,7 +16,6 @@ import net.seilent.funekit.api.Expired
 import net.seilent.funeplayer.wire.Answer
 import net.seilent.funeplayer.wire.PickAsk
 import net.seilent.funeplayer.wire.Wire
-import net.seilent.funeplayer.wire.readQuery
 import net.seilent.funeplayer.wire.writeAnswer
 import net.seilent.funeplayer.wire.writeCredit
 import net.seilent.funeplayer.wire.writeHandHit
@@ -39,9 +38,15 @@ class LibraryProvider : ContentProvider() {
 
     override fun onCreate() = true
 
-    override fun query(uri: Uri, projection: Array<out String>?, queryArgs: Bundle?, cancellationSignal: CancellationSignal?): Cursor {
-        val bytes = checkNotNull(queryArgs?.getByteArray(Wire.QUERY)) { "no query" }
-        val query = Wire.read(bytes) { readQuery() }
+    override fun query(
+        uri: Uri,
+        projection: Array<out String>?,
+        selection: String?,
+        selectionArgs: Array<out String>?,
+        sortOrder: String?,
+    ): Cursor {
+        check(selection == Wire.QUERY) { "no query" }
+        val query = Wire.queryOf(checkNotNull(selectionArgs?.singleOrNull()) { "no query" })
         val cursor = MatrixCursor(arrayOf(Wire.ANSWER))
         try {
             val answer = engine().query(Wire.generation(uri), query)
@@ -116,8 +121,6 @@ class LibraryProvider : ContentProvider() {
         } ?: return null
         return AssetFileDescriptor(file.adopt(), file.offset, file.length)
     }
-
-    override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = null
 
     override fun getType(uri: Uri): String? = null
 

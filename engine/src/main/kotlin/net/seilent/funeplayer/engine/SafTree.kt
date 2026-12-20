@@ -181,7 +181,8 @@ class SafTree(
         val authority = tree.authority.orEmpty()
         return call(tree, { SafList(it, emptyList()) }, {}) { signal ->
             client(authority, SafList(SafErr.Unmounted, emptyList())) { c ->
-                c.query(uri, PROJECTION, null, signal)?.use { SafList(SafErr.Ok, rows(it)) } ?: SafList(SafErr.Gone, emptyList())
+                val found = c.query(uri, PROJECTION, null, null, null, signal)
+                found?.use { SafList(SafErr.Ok, rows(it)) } ?: SafList(SafErr.Gone, emptyList())
             }
         }
     }

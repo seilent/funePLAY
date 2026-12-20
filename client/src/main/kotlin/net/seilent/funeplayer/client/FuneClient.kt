@@ -8,7 +8,6 @@ import android.content.IntentFilter
 import android.content.ServiceConnection
 import android.content.res.AssetFileDescriptor
 import android.net.Uri
-import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.IBinder
 import android.os.RemoteException
@@ -116,7 +115,6 @@ import net.seilent.funeplayer.wire.ReplyP
 import net.seilent.funeplayer.wire.StateP
 import net.seilent.funeplayer.wire.Wire
 import net.seilent.funeplayer.wire.readAnswer
-import net.seilent.funeplayer.wire.writeQuery
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.FileInputStream
@@ -437,8 +435,9 @@ class FuneClient(
         return withContext(io) {
             val provider = context.contentResolver.acquireUnstableContentProviderClient(authority) ?: throw Disconnected()
             try {
-                val args = Bundle().apply { putByteArray(Wire.QUERY, Wire.bytes { writeQuery(query) }) }
-                val cursor = provider.query(Wire.pages(authority, generation), null, args, null) ?: throw Disconnected()
+                val uri = Wire.pages(authority, generation)
+                val args = arrayOf(Wire.queryArg(query))
+                val cursor = provider.query(uri, null, Wire.QUERY, args, null, null) ?: throw Disconnected()
                 cursor.use { c ->
                     if (c.extras.containsKey(Wire.EXPIRED)) throw Expired(c.extras.getLong(Wire.EXPIRED))
                     if (c.extras.containsKey(Wire.BUSY)) throw Busy(c.extras.getString(Wire.BUSY).orEmpty())

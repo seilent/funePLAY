@@ -2,6 +2,7 @@ package net.seilent.funeplayer.wire
 
 import android.net.Uri
 import android.os.Parcel
+import android.util.Base64
 import net.seilent.funekit.api.ArtRef
 
 object Wire {
@@ -94,6 +95,10 @@ object Wire {
     fun busyMessage(text: String) = "$BUSY $text"
 
     fun busyOf(message: String?): String? = message?.takeIf { it.startsWith("$BUSY ") }?.substringAfter(' ')
+
+    fun queryArg(query: Query): String = Base64.encodeToString(bytes { writeQuery(query) }, Base64.NO_WRAP)
+
+    fun queryOf(arg: String): Query = read(Base64.decode(arg, Base64.NO_WRAP)) { readQuery() }
 
     fun bytes(block: Parcel.() -> Unit): ByteArray {
         val p = Parcel.obtain()
