@@ -504,6 +504,9 @@ internal class LauncherParts(
     val view: View,
     val artists: () -> Boolean?,
     val photo: () -> Boolean?,
+    val padFocus: () -> Boolean,
+    val drawerFocus: () -> String?,
+    val padKeys: PadKeys?,
     val made: () -> String?,
 )
 
@@ -1125,8 +1128,15 @@ internal fun LauncherPages(
         onSettingsChromes(musicHost.settingsChromes)
         musicHost.applied()
     }
-    DisposableEffect(a, stack, inputGate, musicHost, homeState, idle, view) {
-        val off = onParts(LauncherParts(a, stack, inputGate, musicHost, homeState, menuHost.menu, idle, view, { artistSource?.byAlbum?.value }, { photoSource?.on?.value }) { made })
+    DisposableEffect(a, stack, inputGate, musicHost, homeState, idle, view, padKeys) {
+        val drawerFocus = {
+            drawerNow?.takeIf { stack.top == Screen.Drawer }?.state?.let { drawerIds(it.rows).getOrNull(it.focus.row) }
+        }
+        val parts = LauncherParts(
+            a, stack, inputGate, musicHost, homeState, menuHost.menu, idle, view, { artistSource?.byAlbum?.value },
+            { photoSource?.on?.value }, { adapter.padFocus }, drawerFocus, padKeys,
+        ) { made }
+        val off = onParts(parts)
         onDispose { off() }
     }
     LaunchedEffect(musicSource, musicHost) {

@@ -1,6 +1,7 @@
 package net.seilent.funeplayer.drive
 
 import android.content.Context
+import android.view.KeyEvent
 import android.view.View
 import androidx.lifecycle.Lifecycle
 import net.seilent.funekit.drive.Drive
@@ -8,10 +9,12 @@ import net.seilent.funekit.drive.DriveHost
 import net.seilent.funekit.drive.DriveNode
 import net.seilent.funekit.drive.DriveSheet
 import net.seilent.funekit.drive.DriveWindow
+import net.seilent.funekit.drive.HostKey
 import net.seilent.funekit.drive.screenId
 import net.seilent.funekit.kit.Menu
 import net.seilent.funekit.kit.stack.InputOrder
 import net.seilent.funekit.kit.stack.PageStack
+import net.seilent.funekit.kit.stack.padKeyOf
 import net.seilent.funekit.kit.touch.Arbiter
 import net.seilent.funekit.screens.host.HomeState
 import net.seilent.funekit.screens.host.IdleClock
@@ -29,12 +32,21 @@ private const val HOME = "home"
 private const val DRAWER = "drawer"
 private const val ON = "on"
 private const val OFF = "off"
+private const val NONE = "none"
+private const val KEYLOG = "keylog/"
+private const val KEYS_KEPT = 64
 
 private var generations = 0L
+private var keySeq = 0L
 
 internal fun fpDrive(activity: MainActivity, parts: LauncherParts): () -> Unit {
     generations++
-    return Drive.attach(FpHost(activity.applicationContext, parts, generations), FpWindow(activity, parts.view))
+    val host = FpHost(activity.applicationContext, parts, generations)
+    val off = Drive.attach(host, FpWindow(activity, parts.view))
+    return {
+        off()
+        host.detach()
+    }
 }
 
 private class FpWindow(private val activity: MainActivity, override val root: View) : DriveWindow {
@@ -49,6 +61,16 @@ private class FpHost(private val context: Context, private val parts: LauncherPa
     override val home: HomeState get() = parts.home
     override val menu: Menu get() = parts.menu
     override val idle: IdleClock? get() = parts.idle
+    private val logged = ArrayDeque<DriveNode>()
+    private val seen: (KeyEvent, Boolean) -> Unit = { e, took ->
+        val seq = ++keySeq
+        if (logged.size == KEYS_KEPT) logged.removeFirst()
+        logged.addLast(DriveNode(KEYLOG + seq, KeyEvent.keyCodeToString(e.keyCode), null, keyState(e, took, seq), null))
+    }
+
+    init {
+        parts.padKeys?.seen = seen
+    }
 
     override fun screen(top: Any?): String? = when (top) {
         null -> HOME
@@ -57,7 +79,7 @@ private class FpHost(private val context: Context, private val parts: LauncherPa
         else -> null
     }
 
-    override fun own(): List<DriveNode> = emptyList()
+    override fun own(): List<DriveNode> = logged.toList()
 
     override fun sheet(): DriveSheet? = null
 
@@ -92,6 +114,27 @@ private class FpHost(private val context: Context, private val parts: LauncherPa
             if (photo != null) put("artistPhoto", onOff(photo))
         }
     }
+
+    override fun keys(): Set<HostKey> = if (parts.padFocus()) HostKey.pad else emptySet()
+
+    override fun hostFocus(): String? = parts.drawerFocus()
+
+    fun detach() {
+        parts.padKeys?.takeIf { it.seen === seen }?.seen = null
+    }
 }
+
+private fun keyState(e: KeyEvent, took: Boolean, seq: Long): Map<String, String> = mapOf(
+    "seq" to seq.toString(),
+    "code" to e.keyCode.toString(),
+    "action" to e.action.toString(),
+    "repeat" to e.repeatCount.toString(),
+    "source" to e.source.toString(),
+    "device" to e.deviceId.toString(),
+    "time" to e.eventTime.toString(),
+    "flags" to e.flags.toString(),
+    "taken" to took.toString(),
+    "key" to (padKeyOf(e.keyCode)?.name ?: NONE),
+)
 
 private fun onOff(b: Boolean): String = if (b) ON else OFF
