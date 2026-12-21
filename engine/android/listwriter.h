@@ -43,7 +43,7 @@ struct CardJob {
     int from = 2;
     uint64_t tag = 0;
     int err = 0;
-    bool kept = false, bare = false;
+    bool kept = false, bare = false, claimed = false;
     std::string wrote;
     CardBase now;
 };
@@ -65,6 +65,8 @@ public:
 
     void post(CardJob j);
     void reserve(const std::string& source, bool on);
+    bool held(const std::string& source) const;
+    bool claim(const std::string& source);
     bool take(CardJob& out);
     void stop();
 
@@ -86,7 +88,7 @@ private:
     mutable std::mutex mu_;
     std::condition_variable cv_;
     std::deque<CardJob> queued_, done_;
-    std::vector<std::string> reserved_;
+    mutable std::vector<std::string> reserved_;
     std::atomic<bool> quit_{false};
 };
 

@@ -118,6 +118,23 @@ void ListWriter::reserve(const std::string& source, bool on)
         reserved_.erase(it);
 }
 
+bool ListWriter::held(const std::string& source) const
+{
+    std::string k = fd::m3u_fold(source);
+    std::lock_guard<std::mutex> l(mu_);
+    return std::find(reserved_.begin(), reserved_.end(), k) != reserved_.end();
+}
+
+bool ListWriter::claim(const std::string& source)
+{
+    std::string k = fd::m3u_fold(source);
+    std::lock_guard<std::mutex> l(mu_);
+    if (std::find(reserved_.begin(), reserved_.end(), k) != reserved_.end())
+        return false;
+    reserved_.push_back(k);
+    return true;
+}
+
 bool ListWriter::take(CardJob& out)
 {
     std::lock_guard<std::mutex> l(mu_);
@@ -211,6 +228,17 @@ void ListWriter::put(CardJob& j) const
 
 void ListWriter::make(CardJob& j) const
 {
+    if (!j.to.empty()) {
+        std::vector<uint8_t> raw;
+        CardBase cur, mine = card_of(j.bytes);
+        std::string at;
+        if (card_at(fs_, card_, path(j.to), raw, cur, at) == 0 && at == path(j.to) && cur.size == mine.size &&
+            cur.hash == mine.hash) {
+            j.wrote = j.to;
+            j.now = cur;
+            return;
+        }
+    }
     fresh(j, j.source);
 }
 
@@ -237,20 +265,32 @@ bool ListWriter::fresh(CardJob& j, const std::string& dir) const
             j.err = ECANCELED;
             return false;
         }
-        bool held = false;
+        std::string k = fd::m3u_fold(at);
+        bool pushed = false;
         {
             std::lock_guard<std::mutex> l(mu_);
-            held = std::find(reserved_.begin(), reserved_.end(), fd::m3u_fold(at)) != reserved_.end();
+            bool held = std::find(reserved_.begin(), reserved_.end(), k) != reserved_.end();
+            if (held && at != j.to)
+                continue;
+            if (!held) {
+                reserved_.push_back(k);
+                pushed = true;
+            }
         }
-        if (held)
-            continue;
         int e = card_.write(path(at), j.bytes, true);
+        if (e && pushed) {
+            std::lock_guard<std::mutex> l(mu_);
+            auto it = std::find(reserved_.begin(), reserved_.end(), k);
+            if (it != reserved_.end())
+                reserved_.erase(it);
+        }
         if (e == EEXIST || (e && at == j.to))
             continue;
         j.err = e;
         if (e)
             return false;
         j.wrote = at;
+        j.claimed = pushed;
         settle(j);
         return true;
     }

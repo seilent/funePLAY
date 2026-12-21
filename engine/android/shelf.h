@@ -228,7 +228,9 @@ struct TreeEdit {
     bool left = false;
     bool bare = false;
     bool fetch = false;
-    std::string from;
+    bool made = false;
+    bool quiet = false;
+    std::string from, shown;
 };
 
 uint64_t tree_list_id(const std::string& source);
@@ -409,6 +411,7 @@ private:
         std::shared_ptr<const fd::Snapshot> trees_at;
         std::map<std::string, int64_t> tree_revs;
         std::map<std::string, ListName> list_names;
+        std::map<int64_t, int64_t> aliases;
     };
 
     struct TreeAt {
@@ -449,6 +452,13 @@ private:
     void save_edit(const TreeEdit& e);
     void drop_edit(const std::string& key);
     void unbare();
+    std::vector<std::string> list_folds() const;
+    std::string card_root() const;
+    void migrate_lists();
+    void migrated(const CardJob& j);
+    void migrate_names();
+    w::Reply move_list(const View& at_view, int64_t id, const std::string& from, const std::string& name,
+                       const std::string& shown, const std::vector<uint32_t>& tracks, bool quiet);
     void card_put(TreeEdit& e);
     void card_job(CardJob j);
     std::vector<std::string> shown_folds() const;
@@ -476,6 +486,9 @@ private:
     void save_favorites();
     uint64_t save_lists();
     uint64_t save_names();
+    void alias(int64_t from, int64_t to);
+    void save_aliases();
+    static int64_t aliased(const Live& s, int64_t id);
     void prune_names(const View& v);
     void save_offsets();
     void refresh_names(bool mount = false, bool fresh = false);
@@ -533,6 +546,10 @@ private:
     std::map<std::string, TreeEdit> edits_;
     std::unique_ptr<ListWriter> writer_;
     std::set<std::string> writing_;
+    int64_t migrating_ = 0, migrate_rev_ = 0;
+    uint32_t migrate_gen_ = 0;
+    std::set<int64_t> migrate_failed_;
+    std::set<std::string> names_tried_;
     std::vector<ListWait> list_waits_;
     std::set<std::string> list_failed_;
     std::map<int64_t, RenameWait> renames_;
