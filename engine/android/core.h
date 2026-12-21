@@ -67,11 +67,18 @@ struct RouteReq {
     fa::PcmFormat fmt;
 };
 
+struct BtOut {
+    int32_t id = -1;
+    std::string addr;
+    std::string name;
+};
+
 struct Sinks {
     bool bt = false;
     int32_t bt_id = -1;
     std::string bt_addr;
     bool wired = false;
+    std::vector<BtOut> bt_outs;
 };
 
 class CoreHost {

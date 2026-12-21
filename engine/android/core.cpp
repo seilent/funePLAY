@@ -14,6 +14,9 @@
 #include <sys/eventfd.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#ifdef FP_ENGINE_LOG
+#include <cctype>
+#endif
 
 #include "../funeos/player/audio/src/decoder.h"
 #include "../funeos/player/audio/src/dsdrate.h"
@@ -257,6 +260,18 @@ std::string addr_tail(const std::string& a)
     std::string tail = cut == std::string::npos ? std::string() : a.substr(cut + 1);
     return tail.size() == 5 && tail[2] == ':' ? tail : std::string("none");
 }
+
+#ifdef FP_ENGINE_LOG
+const char* addr_form(const std::string& a)
+{
+    if (a.empty())
+        return "none";
+    bool hex = a.size() == 17;
+    for (size_t i = 0; hex && i < a.size(); i++)
+        hex = i % 3 == 2 ? a[i] == ':' : std::isxdigit(static_cast<unsigned char>(a[i])) != 0;
+    return hex ? "12 hex" : "other";
+}
+#endif
 
 bool pass_event(const w::Out& m)
 {
@@ -1604,6 +1619,14 @@ void Core::on_fact(const Fact& f)
             replug_ = Replug{};
         break;
     case Fact::Outs: {
+        std::vector<int32_t> ids;
+        for (const BtOut& o : f.outs.bt_outs)
+            ids.push_back(o.id);
+        primary_.set_bt_outs(std::move(ids));
+#ifdef FP_ENGINE_LOG
+        for (const BtOut& o : f.outs.bt_outs)
+            fd::log_info("funeplayer: bt out %d addr %s\n", int(o.id), addr_form(o.addr));
+#endif
         bool changed = f.outs.bt != outs_.bt || f.outs.bt_id != outs_.bt_id || f.outs.wired != outs_.wired;
         if (facts_ && f.outs.bt && (!outs_.bt || f.outs.bt_id > outs_.bt_id))
             newest_ = Newest::Bt;
@@ -3176,7 +3199,8 @@ void Core::on_event(const fa::EngineEvent& ev)
             eng_.resume();
             seq_++;
         } else {
-            if (ev.token == fa::LostStuck && !(gate_.want() == Route::Usb ? usb_.refusal() : primary_.disconnected()))
+            if ((ev.token == fa::LostStuck || ev.token == fa::LostPipe) &&
+                !(gate_.want() == Route::Usb ? usb_.refusal() : primary_.disconnected()))
                 out_lost();
             lost(false);
         }

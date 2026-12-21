@@ -1092,13 +1092,28 @@ void core_usb_granted(JNIEnv* env, jclass, jlong handle, jstring name, jboolean 
     bound(handle)->core->usb_granted(text_in(env, name), take == JNI_TRUE);
 }
 
-void core_sinks(JNIEnv* env, jclass, jlong handle, jboolean bt, jint bt_id, jstring bt_addr, jboolean wired)
+void core_sinks(JNIEnv* env, jclass, jlong handle, jboolean bt, jint bt_id, jstring bt_addr, jboolean wired,
+                jbyteArray bt_outs)
 {
     fp::Sinks s;
     s.bt = bt == JNI_TRUE;
     s.bt_id = bt_id;
     s.bt_addr = text_in(env, bt_addr);
     s.wired = wired == JNI_TRUE;
+    std::vector<uint8_t> b = bytes_in(env, bt_outs);
+    fp::w::Reader in(b.data(), b.size());
+    int32_t n = in.i32();
+    for (int32_t i = 0; i < n && in.ok(); i++) {
+        fp::BtOut o;
+        o.id = in.i32();
+        o.addr = in.str();
+        o.name = in.str();
+        s.bt_outs.push_back(std::move(o));
+    }
+    if (n < 0 || !in.done()) {
+        fail(env, "outs bytes");
+        return;
+    }
     bound(handle)->core->sinks(s);
 }
 
@@ -1158,7 +1173,7 @@ const JNINativeMethod kMethods[] = {
     {"usbGone", "(JLjava/lang/String;)V", reinterpret_cast<void*>(core_usb_gone)},
     {"usbAttached", "(JLjava/lang/String;)V", reinterpret_cast<void*>(core_usb_attached)},
     {"usbGranted", "(JLjava/lang/String;Z)V", reinterpret_cast<void*>(core_usb_granted)},
-    {"sinks", "(JZILjava/lang/String;Z)V", reinterpret_cast<void*>(core_sinks)},
+    {"sinks", "(JZILjava/lang/String;Z[B)V", reinterpret_cast<void*>(core_sinks)},
     {"releaseDac", "(JJ)Z", reinterpret_cast<void*>(core_release_dac)},
     {"offers", "(JIJ)Z", reinterpret_cast<void*>(core_offers)},
     {"ejected", "(J[I)V", reinterpret_cast<void*>(core_ejected)},

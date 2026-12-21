@@ -93,6 +93,7 @@ public:
     bool stalled() const override;
     bool retune(const fa::PcmFormat& in, fa::SinkInfo& info) override;
     bool open_refused() const override { return refused_; }
+    bool dac() const override { return dac_.load(); }
 
     bool rerouted() const { return rerouted_.load() || (gone_.load() && reroute_.load()); }
     bool disconnected() const { return gone_.load(); }
@@ -106,7 +107,9 @@ public:
     void set_keep_rate(bool on) { keep_rate_ = on; }
     void set_gain(int index) { gain_index_ = index; }
     void set_duck(bool on) { duck_ = on; }
-    void set_device(int32_t id) { device_ = id; }
+    void set_device(int32_t id);
+    void set_bt_outs(std::vector<int32_t> ids);
+    int32_t open_id() const { return open_id_.load(); }
     void set_balance(int left, int right, bool shown);
     bool named() const { return device_.load() > 0; }
     void set_taps(Tap* in, Tap* out)
@@ -159,6 +162,8 @@ private:
     int64_t bound_ns() const;
     void shut();
     void publish();
+    bool dac_l(int32_t id) const;
+    void unpinned_l();
     static bool put(void* ctx, const uint8_t* bytes, uint32_t frames);
 
     std::unique_ptr<OutStream> stream_;
@@ -202,6 +207,13 @@ private:
     std::atomic<uint32_t> shown_rate_{0};
     std::atomic<bool> shown_resampled_{false};
     std::atomic<const char*> error_{""};
+    std::mutex bt_mu_;
+    std::vector<int32_t> bt_ids_;
+    bool pinned_ = false;
+    int32_t start_id_ = 0;
+    bool moved_ = false;
+    std::atomic<int32_t> open_id_{0};
+    std::atomic<bool> dac_{true};
     std::mutex wait_mu_;
     std::condition_variable wait_cv_;
     Tap* in_tap_ = nullptr;

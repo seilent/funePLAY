@@ -249,6 +249,33 @@ void AAudioSink::set_balance(int left, int right, bool shown)
     log_balance(left, right, -1, -1, app + left, app + right);
 }
 
+void AAudioSink::set_device(int32_t id)
+{
+    std::lock_guard<std::mutex> l(bt_mu_);
+    device_ = id;
+    if (!pinned_)
+        unpinned_l();
+}
+
+void AAudioSink::set_bt_outs(std::vector<int32_t> ids)
+{
+    std::lock_guard<std::mutex> l(bt_mu_);
+    bt_ids_ = std::move(ids);
+    if (!pinned_)
+        unpinned_l();
+}
+
+bool AAudioSink::dac_l(int32_t id) const
+{
+    return std::find(bt_ids_.begin(), bt_ids_.end(), id) == bt_ids_.end();
+}
+
+void AAudioSink::unpinned_l()
+{
+    int32_t named = device_.load();
+    dac_ = dac_l(named > 0 ? named : open_id_.load());
+}
+
 void AAudioSink::abort()
 {
     {
@@ -373,12 +400,27 @@ void AAudioSink::restart()
 
 bool AAudioSink::begin()
 {
-    auto j = std::make_shared<Job>([](OutStream& s, Job& j) { j.ok = s.start(); });
+    auto j = std::make_shared<Job>([](OutStream& s, Job& j) {
+        j.ok = s.start();
+        j.dev = s.device();
+    });
     started_ = call(j, kBoundNs) && j->ok;
     start_ns_ = clock_->now_ns();
     start_read_ = started_ ? stream_->read() : 0;
     armed_ = false;
     win_ = 0;
+    if (started_ && j->dev > 0) {
+        start_id_ = j->dev;
+        if (j->dev == dev_)
+            moved_ = false;
+        std::lock_guard<std::mutex> l(bt_mu_);
+        if (cfg_.device <= 0 && j->dev != open_id_.load() && dac_l(j->dev) != dac_.load()) {
+            open_id_ = j->dev;
+            moved_ = true;
+            rerouted_ = true;
+            gone_ = true;
+        }
+    }
     return started_;
 }
 
@@ -398,7 +440,8 @@ bool AAudioSink::stalled() const
 void AAudioSink::lose()
 {
     gone();
-    rerouted_ = reroute_.load();
+    if (reroute_.load())
+        rerouted_ = true;
     lost_ = true;
 }
 
@@ -503,6 +546,14 @@ bool AAudioSink::open(const fa::PcmFormat& in, fa::SinkInfo& info, const fa::Sin
     start_ns_ = 0;
     win_ = 0;
     drained_ = false;
+    int32_t id = c.device <= 0 && (dev_ == 0 || moved_) ? start_id_ : dev_;
+    std::unique_lock<std::mutex> pin(bt_mu_);
+    pinned_ = true;
+    open_id_ = id;
+    bool answer = dac_l(id);
+    dac_ = answer;
+    pin.unlock();
+    fd::log_info("funeplayer: sink open routed %d named %d dac %d\n", int(id), int(c.device), answer ? 1 : 0);
     open_ = true;
     live_ = true;
     publish();
@@ -844,6 +895,9 @@ void AAudioSink::shut()
     live_ = false;
     started_ = false;
     ahead_ms_ = 0;
+    std::lock_guard<std::mutex> l(bt_mu_);
+    pinned_ = false;
+    unpinned_l();
 }
 
 void AAudioSink::halt()

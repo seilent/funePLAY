@@ -142,8 +142,18 @@ class JniNative(context: Context, leaseMs: Long, gates: OfferGates) : Native, Ou
     private fun sinks() {
         val outs = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
         val bt = outs.filter { it.type in BLUETOOTH }.maxByOrNull { it.id }
-        val addr = if (bt != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) bt.address else ""
-        JniCore.sinks(handle, bt != null, bt?.id ?: -1, addr, outs.any { it.type in WIRED })
+        val addrs = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+        val addr = if (bt != null && addrs) bt.address else ""
+        val heads = outs.filter { it.type in BLUETOOTH || it.type == AudioDeviceInfo.TYPE_HEARING_AID }
+        val listed = CoreCodec.encode {
+            int(heads.size)
+            for (h in heads) {
+                int(h.id)
+                text(if (addrs) h.address else "")
+                text(h.productName?.toString().orEmpty())
+            }
+        }
+        JniCore.sinks(handle, bt != null, bt?.id ?: -1, addr, outs.any { it.type in WIRED }, listed)
     }
 
     fun pushOffers(mask: Int): Boolean = JniCore.offers(handle, mask, OFFERS_WAIT_MS)
@@ -559,7 +569,7 @@ object JniCore {
     external fun usbGranted(handle: Long, name: String, take: Boolean)
 
     @JvmStatic
-    external fun sinks(handle: Long, bt: Boolean, btId: Int, btAddr: String, wired: Boolean)
+    external fun sinks(handle: Long, bt: Boolean, btId: Int, btAddr: String, wired: Boolean, btOuts: ByteArray)
 
     @JvmStatic
     external fun releaseDac(handle: Long, waitMs: Long): Boolean
