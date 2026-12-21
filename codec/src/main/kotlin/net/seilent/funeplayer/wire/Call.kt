@@ -112,7 +112,7 @@ sealed interface Reply {
     data class Id(val value: Long) : Reply
     data class Expired(val generation: Long) : Reply
     data class Stale(val revision: Long) : Reply
-    data class Failed(val fault: Fault, val message: String) : Reply
+    data class Failed(val fault: Fault, val message: String, val title: String = "") : Reply
     data class Eq(val answer: EqAnswer, val name: String?, val log: List<String>, val text: String? = null) : Reply
     data class Text(val value: String?) : Reply
     data class Deleted(val answer: DelAnswer, val kept: Int) : Reply

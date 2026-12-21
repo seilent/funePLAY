@@ -330,7 +330,7 @@ class FakeNative(private val fake: Fake, private val scope: CoroutineScope, priv
     } catch (e: Busy) {
         Reply.Failed(Fault.Busy, e.text)
     } catch (e: Refused) {
-        Reply.Failed(Fault.Refused, e.text)
+        Reply.Failed(Fault.Refused, e.text, e.title)
     } catch (e: NoCard) {
         Reply.Failed(Fault.NoCard, e.message.orEmpty())
     } catch (e: NoSpace) {

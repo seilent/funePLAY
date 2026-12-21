@@ -1021,6 +1021,7 @@ object CoreCodec {
                 int(5)
                 int(r.fault.ordinal)
                 text(r.message)
+                text(r.title)
             }
             is Reply.Eq -> {
                 int(6)
@@ -1087,7 +1088,7 @@ object CoreCodec {
         2 -> Reply.Id(long())
         3 -> Reply.Expired(long())
         4 -> Reply.Stale(long())
-        5 -> Reply.Failed(Fault.entries[int()], text())
+        5 -> Reply.Failed(Fault.entries[int()], text(), text())
         6 -> Reply.Eq(EqAnswer.entries[int()], nullableText(), List(int()) { text() }, nullableText())
         7 -> Reply.Text(nullableText())
         8 -> Reply.Deleted(DelAnswer.entries[int()], int())

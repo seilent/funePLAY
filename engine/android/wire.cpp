@@ -455,6 +455,7 @@ void put(Writer& o, const Reply& r)
     case Reply::Failed:
         o.i32(int32_t(r.fault));
         o.str(r.message);
+        o.str(r.title);
         break;
     case Reply::Eq:
         o.i32(int32_t(r.answer));

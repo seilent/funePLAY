@@ -1001,6 +1001,7 @@ fun Parcel.writeReply(r: Reply) {
             writeInt(5)
             writeInt(r.fault.ordinal)
             writeString(r.message)
+            writeString(r.title)
         }
         is Reply.Eq -> {
             writeInt(6)
@@ -1059,7 +1060,7 @@ fun Parcel.readReply(): Reply = when (val tag = readInt()) {
     2 -> Reply.Id(readLong())
     3 -> Reply.Expired(readLong())
     4 -> Reply.Stale(readLong())
-    5 -> Reply.Failed(Fault.entries[readInt()], text())
+    5 -> Reply.Failed(Fault.entries[readInt()], text(), text())
     6 -> Reply.Eq(EqAnswer.entries[readInt()], readString(), List(readInt()) { text() }, readString())
     7 -> Reply.Text(readString())
     8 -> Reply.Deleted(DelAnswer.entries[readInt()], readInt())

@@ -370,7 +370,7 @@ class FuneClient(
                     Fault.Argument -> IllegalArgumentException(r.message)
                     Fault.State -> IllegalStateException(r.message)
                     Fault.Busy -> Busy(r.message)
-                    Fault.Refused -> Refused(r.message)
+                    Fault.Refused -> Refused(r.message, r.title)
                     Fault.NoCard -> NoCard()
                     Fault.NoSpace -> NoSpace()
                     Fault.Internal -> RuntimeException(r.message)

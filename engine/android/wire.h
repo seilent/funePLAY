@@ -317,6 +317,7 @@ struct Reply {
     int64_t value = 0;
     Fault fault = Fault::State;
     std::string message;
+    std::string title;
     EqAnswer answer = EqAnswer::Done;
     DelAnswer del = DelAnswer::Done;
     w::Renamed ren = w::Renamed::Done;
@@ -356,12 +357,13 @@ struct Reply {
         r.value = rev;
         return r;
     }
-    static Reply failed(Fault f, std::string m)
+    static Reply failed(Fault f, std::string m, std::string t = {})
     {
         Reply r;
         r.tag = Failed;
         r.fault = f;
         r.message = std::move(m);
+        r.title = std::move(t);
         return r;
     }
     static Reply eq(EqAnswer a, Opt<std::string> n, std::vector<std::string> lines, Opt<std::string> t = {})
