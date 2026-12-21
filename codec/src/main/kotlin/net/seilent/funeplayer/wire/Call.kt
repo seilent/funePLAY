@@ -59,21 +59,27 @@ sealed interface Call {
     data class FavoritesAdd(val tracks: TrackSet) : Call
     data class FavoritesRemove(val index: Int, val revision: Long) : Call
     data class FavoritesMove(val from: Int, val to: Int, val revision: Long) : Call
-    data class EqOn(val on: Boolean, val correction: Boolean = false) : Call
-    data class EqPick(val key: String, val correction: Boolean = false) : Call
-    data class EqPreamp(val preamp10: Int, val correction: Boolean = false) : Call
-    data class EqFilterSet(val index: Int, val part: EqPart, val value: Int, val correction: Boolean = false) : Call
-    data class EqAdd(val filter: EqFilter, val correction: Boolean = false) : Call
-    data class EqRemove(val correction: Boolean = false) : Call
-    data class EqSave(val correction: Boolean = false) : Call
-    data class EqReset(val correction: Boolean = false) : Call
+    data class EqOn(val on: Boolean, val correction: Boolean = false, val out: Int = 0) : Call
+    data class EqPick(val key: String, val correction: Boolean = false, val out: Int = 0) : Call
+    data class EqPreamp(val preamp10: Int, val correction: Boolean = false, val out: Int = 0) : Call
+    data class EqFilterSet(
+        val index: Int,
+        val part: EqPart,
+        val value: Int,
+        val correction: Boolean = false,
+        val out: Int = 0,
+    ) : Call
+    data class EqAdd(val filter: EqFilter, val correction: Boolean = false, val out: Int = 0) : Call
+    data class EqRemove(val correction: Boolean = false, val out: Int = 0) : Call
+    data class EqSave(val correction: Boolean = false, val out: Int = 0) : Call
+    data class EqReset(val correction: Boolean = false, val out: Int = 0) : Call
     data class EqDelete(val key: String) : Call
-    data class EqImport(val name: String, val text: String, val correction: Boolean = false) : Call
+    data class EqImport(val name: String, val text: String, val correction: Boolean = false, val out: Int = 0) : Call
     data class ArtistPhoto(val on: Boolean) : Call
     data class Sleep(val minutes: Int) : Call
     data class SetPlay(val prefs: PlayPrefs) : Call
     data class Delete(val kind: Kind, val id: Long, val generation: Long, val songs: Int) : Call
-    data class EqUpdate(val name: String, val correction: Boolean = false) : Call
+    data class EqUpdate(val name: String, val correction: Boolean = false, val out: Int = 0) : Call
     data class EqExport(val key: String) : Call
     data class EqRename(val key: String, val name: String) : Call
     data class PlaylistRename(val id: Long, val name: String) : Call
@@ -97,8 +103,8 @@ sealed interface Call {
     data class Request(val tracks: TrackSet, val index: Int, val shuffle: Boolean) : Call
     data class Commit(val id: Long) : Call
     data class Veto(val id: Long) : Call
-    data class EqMark(val mark: Long, val correction: Boolean = false) : Call
-    data class EqRestore(val mark: Long, val correction: Boolean = false) : Call
+    data class EqMark(val mark: Long, val correction: Boolean = false, val out: Int = 0) : Call
+    data class EqRestore(val mark: Long, val correction: Boolean = false, val out: Int = 0) : Call
     data class Skip(val ms: Long) : Call
     data class Speed(val pct: Int) : Call
     data class Spot(val album: Long) : Call

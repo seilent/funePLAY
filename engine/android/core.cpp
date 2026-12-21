@@ -451,19 +451,20 @@ EqStoreConfig eq_config(const CoreConfig& c, std::function<void()> wake)
     return e;
 }
 
-int slot_of(const w::Call& c) { return c.correction ? eq_correction_slot(kEqHeadphones) : kEqHeadphones; }
+int slot_of(const w::Call& c) { return c.correction ? eq_correction_slot(c.out) : c.out; }
 
 EqFilter eq_filter(const w::EqFilter& f)
 {
     return {fa::BandType(uint8_t(f.type)), f.milli_hz, f.gain10, f.q100};
 }
 
-w::EqView eq_view(const EqStore& s, int slot)
+w::EqView eq_view(const EqStore& s, int slot, int out)
 {
     w::EqView v;
     v.on = s.on(slot);
     v.key = s.key(slot);
-    v.presets = s.presets();
+    if (slot == kEqHeadphones)
+        v.presets = s.presets();
     if (const EqCurve* c = s.shown(slot)) {
         w::EqCurve shown;
         shown.preamp10 = c->preamp10;
@@ -488,6 +489,15 @@ w::EqView eq_view(const EqStore& s, int slot)
     std::string origin = s.origin(slot);
     if (!origin.empty())
         v.origin = origin;
+    v.playing = slot % kEqOutputs == out;
+    if (slot == kEqBtCorrection && !s.headset().empty()) {
+        if (!s.headset_name().empty())
+            v.headset = s.headset_name();
+        v.target = s.target();
+        v.default_key = s.default_key();
+        if (s.following())
+            v.key = kEqDefault;
+    }
     return v;
 }
 
@@ -2929,11 +2939,14 @@ void Core::sync()
     snd.tag = w::Item::SoundState;
     snd.sound = sound();
     items.push_back(snd);
-    eq_.set_output(eq_output(), eng_.eq_capped(), dop_now_.load(), eq_dsd_, eng_.dop_stream_trim());
+    int out = eq_output();
+    eq_.set_output(out, eng_.eq_capped(), dop_now_.load(), eq_dsd_, eng_.dop_stream_trim());
     w::Item eq;
     eq.tag = w::Item::EqState;
-    eq.view = eq_view(eq_, kEqHeadphones);
-    eq.correction = eq_view(eq_, eq_correction_slot(kEqHeadphones));
+    eq.view = eq_view(eq_, kEqHeadphones, out);
+    eq.correction = eq_view(eq_, eq_correction_slot(kEqHeadphones), out);
+    eq.bluetooth = eq_view(eq_, kEqBluetooth, out);
+    eq.bluetooth_correction = eq_view(eq_, kEqBtCorrection, out);
     items.push_back(eq);
     w::Item dac;
     dac.tag = w::Item::DacState;

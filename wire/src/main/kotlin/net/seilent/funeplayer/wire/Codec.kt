@@ -328,6 +328,11 @@ fun Parcel.writeEqView(v: EqView, presets: Boolean = true) {
     writeNullable(v.levels.alonePeak10) { writeInt(it) }
     writeFlag(v.levels.corrected)
     writeString(v.origin)
+    writeString(v.importing)
+    writeFlag(v.playing)
+    writeString(v.headset)
+    writeLong(v.target)
+    writeString(v.defaultKey)
 }
 
 fun Parcel.readEqView(presets: List<String>? = null): EqView = EqView(
@@ -338,6 +343,11 @@ fun Parcel.readEqView(presets: List<String>? = null): EqView = EqView(
     missing = readFlag(),
     levels = EqLevels(readInt(), readInt(), readInt(), readFlag(), readInt(), readNullable { readInt() }, readNullable { readInt() }, readNullable { readInt() }, readFlag()),
     origin = readString(),
+    importing = readString(),
+    playing = readFlag(),
+    headset = readString(),
+    target = readLong(),
+    defaultKey = readString(),
 )
 
 fun Parcel.writeFormat(f: Format) {
@@ -663,16 +673,19 @@ fun Parcel.writeCall(c: Call) {
             writeInt(47)
             writeFlag(c.on)
             writeFlag(c.correction)
+            writeInt(c.out)
         }
         is Call.EqPick -> {
             writeInt(48)
             writeString(c.key)
             writeFlag(c.correction)
+            writeInt(c.out)
         }
         is Call.EqPreamp -> {
             writeInt(49)
             writeInt(c.preamp10)
             writeFlag(c.correction)
+            writeInt(c.out)
         }
         is Call.EqFilterSet -> {
             writeInt(50)
@@ -680,23 +693,28 @@ fun Parcel.writeCall(c: Call) {
             writeInt(c.part.ordinal)
             writeInt(c.value)
             writeFlag(c.correction)
+            writeInt(c.out)
         }
         is Call.EqAdd -> {
             writeInt(51)
             writeEqFilter(c.filter)
             writeFlag(c.correction)
+            writeInt(c.out)
         }
         is Call.EqRemove -> {
             writeInt(52)
             writeFlag(c.correction)
+            writeInt(c.out)
         }
         is Call.EqSave -> {
             writeInt(53)
             writeFlag(c.correction)
+            writeInt(c.out)
         }
         is Call.EqReset -> {
             writeInt(54)
             writeFlag(c.correction)
+            writeInt(c.out)
         }
         is Call.EqDelete -> {
             writeInt(55)
@@ -707,11 +725,13 @@ fun Parcel.writeCall(c: Call) {
             writeString(c.name)
             writeString(c.text)
             writeFlag(c.correction)
+            writeInt(c.out)
         }
         is Call.EqUpdate -> {
             writeInt(62)
             writeString(c.name)
             writeFlag(c.correction)
+            writeInt(c.out)
         }
         is Call.EqExport -> {
             writeInt(63)
@@ -836,11 +856,13 @@ fun Parcel.writeCall(c: Call) {
             writeInt(83)
             writeLong(c.mark)
             writeFlag(c.correction)
+            writeInt(c.out)
         }
         is Call.EqRestore -> {
             writeInt(84)
             writeLong(c.mark)
             writeFlag(c.correction)
+            writeInt(c.out)
         }
         is Call.Skip -> {
             writeInt(85)
@@ -933,22 +955,22 @@ fun Parcel.readCall(): Call = when (val tag = readInt()) {
     44 -> Call.FavoritesAdd(readTracks())
     45 -> Call.FavoritesRemove(readInt(), readLong())
     46 -> Call.FavoritesMove(readInt(), readInt(), readLong())
-    47 -> Call.EqOn(readFlag(), readFlag())
-    48 -> Call.EqPick(text(), readFlag())
-    49 -> Call.EqPreamp(readInt(), readFlag())
-    50 -> Call.EqFilterSet(readInt(), EqPart.entries[readInt()], readInt(), readFlag())
-    51 -> Call.EqAdd(readEqFilter(), readFlag())
-    52 -> Call.EqRemove(readFlag())
-    53 -> Call.EqSave(readFlag())
-    54 -> Call.EqReset(readFlag())
+    47 -> Call.EqOn(readFlag(), readFlag(), readInt())
+    48 -> Call.EqPick(text(), readFlag(), readInt())
+    49 -> Call.EqPreamp(readInt(), readFlag(), readInt())
+    50 -> Call.EqFilterSet(readInt(), EqPart.entries[readInt()], readInt(), readFlag(), readInt())
+    51 -> Call.EqAdd(readEqFilter(), readFlag(), readInt())
+    52 -> Call.EqRemove(readFlag(), readInt())
+    53 -> Call.EqSave(readFlag(), readInt())
+    54 -> Call.EqReset(readFlag(), readInt())
     55 -> Call.EqDelete(text())
-    56 -> Call.EqImport(text(), text(), readFlag())
+    56 -> Call.EqImport(text(), text(), readFlag(), readInt())
     57 -> Call.ArtistPhoto(readFlag())
     58 -> Call.Sleep(readInt())
     59 -> Call.SetPlay(readPlay())
     60 -> Call.Delete(readKind(), readLong(), readLong(), readInt())
     61 -> Call.Rebuild
-    62 -> Call.EqUpdate(text(), readFlag())
+    62 -> Call.EqUpdate(text(), readFlag(), readInt())
     63 -> Call.EqExport(text())
     64 -> Call.EqRename(text(), text())
     65 -> Call.PlaylistRename(readLong(), text())
@@ -968,8 +990,8 @@ fun Parcel.readCall(): Call = when (val tag = readInt()) {
     80 -> Call.Request(readTracks(), readInt(), readFlag())
     81 -> Call.Commit(readLong())
     82 -> Call.Veto(readLong())
-    83 -> Call.EqMark(readLong(), readFlag())
-    84 -> Call.EqRestore(readLong(), readFlag())
+    83 -> Call.EqMark(readLong(), readFlag(), readInt())
+    84 -> Call.EqRestore(readLong(), readFlag(), readInt())
     85 -> Call.Skip(readLong())
     86 -> Call.Speed(readInt())
     87 -> Call.Spot(readLong())
@@ -1134,6 +1156,8 @@ fun Parcel.writeItem(i: Item) {
             writeInt(12)
             writeEqView(i.view)
             writeEqView(i.correction, false)
+            writeEqView(i.bluetooth, false)
+            writeEqView(i.bluetoothCorrection, false)
         }
         is Item.PhotoState -> {
             writeInt(13)
@@ -1224,7 +1248,7 @@ fun Parcel.readItem(): Item = when (val tag = readInt()) {
     9 -> Item.LyricsState(readFlag(), readLong(), List(readInt()) { text() to readFlag() }, readFlag())
     10 -> Item.DacState(readFlag(), readNullable { readFlag() }, readString())
     11 -> Item.OutputsState(readOutputs())
-    12 -> readEqView().let { Item.EqState(it, readEqView(it.presets)) }
+    12 -> readEqView().let { Item.EqState(it, readEqView(it.presets), readEqView(it.presets), readEqView(it.presets)) }
     13 -> Item.PhotoState(readFlag(), readLong())
     14 -> Item.PlayState(readPlay())
     15 -> Item.ArtState(ArtView(readInt(), readInt(), readLong(), List(readInt()) { ArtSource(text(), text(), readFlag(), readNullable { readFlag() }) }))

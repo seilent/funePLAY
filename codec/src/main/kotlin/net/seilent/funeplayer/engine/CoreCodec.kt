@@ -355,6 +355,11 @@ object CoreCodec {
         nullable(v.levels.alonePeak10) { int(it) }
         flag(v.levels.corrected)
         nullableText(v.origin)
+        nullableText(v.importing)
+        flag(v.playing)
+        nullableText(v.headset)
+        long(v.target)
+        nullableText(v.defaultKey)
     }
 
     private fun In.eqView(presets: List<String>? = null): EqView = EqView(
@@ -365,6 +370,11 @@ object CoreCodec {
         missing = flag(),
         levels = EqLevels(int(), int(), int(), flag(), int(), nullable { int() }, nullable { int() }, nullable { int() }, flag()),
         origin = nullableText(),
+        importing = nullableText(),
+        playing = flag(),
+        headset = nullableText(),
+        target = long(),
+        defaultKey = nullableText(),
     )
 
     fun Out.format(f: Format) {
@@ -665,16 +675,19 @@ object CoreCodec {
                 int(47)
                 flag(c.on)
                 flag(c.correction)
+                int(c.out)
             }
             is Call.EqPick -> {
                 int(48)
                 text(c.key)
                 flag(c.correction)
+                int(c.out)
             }
             is Call.EqPreamp -> {
                 int(49)
                 int(c.preamp10)
                 flag(c.correction)
+                int(c.out)
             }
             is Call.EqFilterSet -> {
                 int(50)
@@ -682,23 +695,28 @@ object CoreCodec {
                 int(c.part.ordinal)
                 int(c.value)
                 flag(c.correction)
+                int(c.out)
             }
             is Call.EqAdd -> {
                 int(51)
                 eqFilter(c.filter)
                 flag(c.correction)
+                int(c.out)
             }
             is Call.EqRemove -> {
                 int(52)
                 flag(c.correction)
+                int(c.out)
             }
             is Call.EqSave -> {
                 int(53)
                 flag(c.correction)
+                int(c.out)
             }
             is Call.EqReset -> {
                 int(54)
                 flag(c.correction)
+                int(c.out)
             }
             is Call.EqDelete -> {
                 int(55)
@@ -709,11 +727,13 @@ object CoreCodec {
                 text(c.name)
                 text(c.text)
                 flag(c.correction)
+                int(c.out)
             }
             is Call.EqUpdate -> {
                 int(62)
                 text(c.name)
                 flag(c.correction)
+                int(c.out)
             }
             is Call.EqExport -> {
                 int(63)
@@ -838,11 +858,13 @@ object CoreCodec {
                 int(83)
                 long(c.mark)
                 flag(c.correction)
+                int(c.out)
             }
             is Call.EqRestore -> {
                 int(84)
                 long(c.mark)
                 flag(c.correction)
+                int(c.out)
             }
             is Call.Skip -> {
                 int(85)
@@ -962,22 +984,22 @@ object CoreCodec {
         44 -> Call.FavoritesAdd(tracks())
         45 -> Call.FavoritesRemove(int(), long())
         46 -> Call.FavoritesMove(int(), int(), long())
-        47 -> Call.EqOn(flag(), flag())
-        48 -> Call.EqPick(text(), flag())
-        49 -> Call.EqPreamp(int(), flag())
-        50 -> Call.EqFilterSet(int(), EqPart.entries[int()], int(), flag())
-        51 -> Call.EqAdd(eqFilter(), flag())
-        52 -> Call.EqRemove(flag())
-        53 -> Call.EqSave(flag())
-        54 -> Call.EqReset(flag())
+        47 -> Call.EqOn(flag(), flag(), int())
+        48 -> Call.EqPick(text(), flag(), int())
+        49 -> Call.EqPreamp(int(), flag(), int())
+        50 -> Call.EqFilterSet(int(), EqPart.entries[int()], int(), flag(), int())
+        51 -> Call.EqAdd(eqFilter(), flag(), int())
+        52 -> Call.EqRemove(flag(), int())
+        53 -> Call.EqSave(flag(), int())
+        54 -> Call.EqReset(flag(), int())
         55 -> Call.EqDelete(text())
-        56 -> Call.EqImport(text(), text(), flag())
+        56 -> Call.EqImport(text(), text(), flag(), int())
         57 -> Call.ArtistPhoto(flag())
         58 -> Call.Sleep(int())
         59 -> Call.SetPlay(play())
         60 -> Call.Delete(Kind.entries[int()], long(), long(), int())
         61 -> Call.Rebuild
-        62 -> Call.EqUpdate(text(), flag())
+        62 -> Call.EqUpdate(text(), flag(), int())
         63 -> Call.EqExport(text())
         64 -> Call.EqRename(text(), text())
         65 -> Call.PlaylistRename(long(), text())
@@ -997,8 +1019,8 @@ object CoreCodec {
         80 -> Call.Request(tracks(), int(), flag())
         81 -> Call.Commit(long())
         82 -> Call.Veto(long())
-        83 -> Call.EqMark(long(), flag())
-        84 -> Call.EqRestore(long(), flag())
+        83 -> Call.EqMark(long(), flag(), int())
+        84 -> Call.EqRestore(long(), flag(), int())
         85 -> Call.Skip(long())
         86 -> Call.Speed(int())
         87 -> Call.Spot(long())
@@ -1164,6 +1186,8 @@ object CoreCodec {
                 int(12)
                 eqView(i.view)
                 eqView(i.correction, false)
+                eqView(i.bluetooth, false)
+                eqView(i.bluetoothCorrection, false)
             }
             is Item.PhotoState -> {
                 int(13)
@@ -1239,7 +1263,7 @@ object CoreCodec {
         9 -> Item.LyricsState(flag(), long(), List(int()) { text() to flag() }, flag())
         10 -> Item.DacState(flag(), nullable { flag() }, nullableText())
         11 -> Item.OutputsState(outputs())
-        12 -> eqView().let { Item.EqState(it, eqView(it.presets)) }
+        12 -> eqView().let { Item.EqState(it, eqView(it.presets), eqView(it.presets), eqView(it.presets)) }
         13 -> Item.PhotoState(flag(), long())
         14 -> Item.PlayState(play())
         15 -> Item.ArtState(ArtView(int(), int(), long(), List(int()) { ArtSource(text(), text(), flag(), nullable { flag() }) }))

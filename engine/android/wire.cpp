@@ -253,6 +253,11 @@ void put_eq(Writer& o, const EqView& v, bool presets)
     put_opt(o, v.levels.alone_peak10, put_i32);
     o.flag(v.levels.corrected);
     o.nstr(v.origin);
+    o.nstr(v.importing);
+    o.flag(v.playing);
+    o.nstr(v.headset);
+    o.i64(v.target);
+    o.nstr(v.default_key);
 }
 
 template <class E> E enum_of(Reader& in, int32_t count)
@@ -516,6 +521,8 @@ void put(Writer& o, const Item& i)
     case Item::EqState:
         put_eq(o, i.view, true);
         put_eq(o, i.correction, false);
+        put_eq(o, i.bluetooth, false);
+        put_eq(o, i.bluetooth_correction, false);
         break;
     case Item::DacState:
         o.flag(i.held);
@@ -799,6 +806,7 @@ bool get(Reader& in, Call& c)
     case Call::EqPreamp:
         c.value = in.i32();
         c.correction = in.flag();
+        c.out = in.tag(2);
         break;
     case Call::SetOffset:
         c.id = in.i64();
@@ -811,10 +819,12 @@ bool get(Reader& in, Call& c)
     case Call::EqOn:
         c.on = in.flag();
         c.correction = in.flag();
+        c.out = in.tag(2);
         break;
     case Call::EqPick:
         c.key = in.str();
         c.correction = in.flag();
+        c.out = in.tag(2);
         break;
     case Call::EqDelete:
     case Call::EqExport:
@@ -825,6 +835,7 @@ bool get(Reader& in, Call& c)
         c.part = enum_of<EqPart>(in, 4);
         c.value = in.i32();
         c.correction = in.flag();
+        c.out = in.tag(2);
         break;
     case Call::EqAdd:
         c.filter.type = enum_of<EqFilterType>(in, 4);
@@ -832,15 +843,18 @@ bool get(Reader& in, Call& c)
         c.filter.gain10 = in.i32();
         c.filter.q100 = in.i32();
         c.correction = in.flag();
+        c.out = in.tag(2);
         break;
     case Call::EqImport:
         c.name = in.str();
         c.text = in.str();
         c.correction = in.flag();
+        c.out = in.tag(2);
         break;
     case Call::EqUpdate:
         c.name = in.str();
         c.correction = in.flag();
+        c.out = in.tag(2);
         break;
     case Call::EqRename:
         c.key = in.str();
@@ -863,6 +877,7 @@ bool get(Reader& in, Call& c)
     case Call::EqRestore:
         c.id = in.i64();
         c.correction = in.flag();
+        c.out = in.tag(2);
         break;
     case Call::Skip:
         c.pos_ms = in.i64();
@@ -877,6 +892,7 @@ bool get(Reader& in, Call& c)
     case Call::EqSave:
     case Call::EqReset:
         c.correction = in.flag();
+        c.out = in.tag(2);
         break;
     case Call::SetPlay:
         c.play.through = Through(in.i32());

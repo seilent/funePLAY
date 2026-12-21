@@ -203,10 +203,16 @@ struct EqView {
     bool missing = false;
     EqLevels levels;
     Opt<std::string> origin;
+    Opt<std::string> importing;
+    bool playing = false;
+    Opt<std::string> headset;
+    int64_t target = 0;
+    Opt<std::string> default_key;
     bool operator==(const EqView& o) const
     {
         return on == o.on && key == o.key && presets == o.presets && shown == o.shown && missing == o.missing &&
-               levels == o.levels && origin == o.origin;
+               levels == o.levels && origin == o.origin && importing == o.importing && playing == o.playing &&
+               headset == o.headset && target == o.target && default_key == o.default_key;
     }
 };
 
@@ -309,6 +315,7 @@ struct Call {
     EqFilter filter;
     PlayPrefs play;
     bool correction = false;
+    int32_t out = 0;
 };
 
 struct Reply {
@@ -403,7 +410,7 @@ struct Item {
     std::vector<Root> roots;
     Scan scan;
     Sound sound;
-    EqView view, correction;
+    EqView view, correction, bluetooth, bluetooth_correction;
     bool held = false;
     Opt<bool> dop;
     Opt<std::string> why;
@@ -428,7 +435,8 @@ struct Item {
         case SoundState:
             return sound == o.sound;
         case EqState:
-            return view == o.view && correction == o.correction;
+            return view == o.view && correction == o.correction && bluetooth == o.bluetooth &&
+                   bluetooth_correction == o.bluetooth_correction;
         case DacState:
             return held == o.held && dop == o.dop && why == o.why;
         case PlayState:
