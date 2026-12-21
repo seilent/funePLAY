@@ -1431,12 +1431,19 @@ internal fun LauncherPages(
     SideEffect { onStatus(status) }
     SideEffect { ds?.state?.composed = Screen.Drawer in shown.pages }
     val swipes = if (atHome) {
+        val backs = over?.kind.let { it == OverKind.Sheet || it == OverKind.Dlg || it == OverKind.Jump }
         Swipes(
-            edges = false,
+            edges = edges && backs,
             bottom = armBand && bottomBar,
             turn = true,
-            acts = { homeState.acts(it) || (!homeState.front && it == Swipe.Left && !cover) },
-            onSwipe = { s, _ -> if (s == Swipe.Left && !homeState.front) openDrawer(false) },
+            acts = { a.gesture.backs(it) || homeState.acts(it) || (!homeState.front && it == Swipe.Left && !cover) },
+            onSwipe = { s, e ->
+                if ((e == Gesture.Edge.Left && s == Swipe.Right) || (e == Gesture.Edge.Right && s == Swipe.Left)) {
+                    stack.edgeBack(popKind)
+                } else if (s == Swipe.Left && !homeState.front) {
+                    openDrawer(false)
+                }
+            },
             pan = homePan,
         )
     } else {
