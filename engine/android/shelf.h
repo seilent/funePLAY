@@ -233,6 +233,13 @@ struct TreeEdit {
     std::string from, shown;
 };
 
+struct TreeBridge {
+    fd::ListDoc d;
+    bool gone = false;
+    uint32_t ask = 0;
+    int64_t rev = 0;
+};
+
 uint64_t tree_list_id(const std::string& source);
 
 struct QueueRows {
@@ -447,6 +454,10 @@ private:
     TreeEdit* tree_edit(const View& v, const std::string& source, bool& unread);
     void tree_edited(TreeEdit& e, const View& v);
     void merge_trees(const View& v);
+    void resolve_doc(fd::ListDoc& d) const;
+    void read_doc(fd::ListDoc& d, const std::vector<uint8_t>& raw) const;
+    void bridge(const CardJob& j);
+    bool release_bridges();
     void load_edits();
     bool read_edit(const std::string& path, TreeEdit& e) const;
     static bool read_names(const std::string& path, std::map<std::string, ListName>& out);
@@ -551,6 +562,7 @@ private:
     std::vector<w::Root> shown_roots_;
     std::shared_ptr<const fd::PlaylistSet> lists_;
     std::map<std::string, TreeEdit> edits_;
+    std::map<std::string, TreeBridge> bridges_;
     std::unique_ptr<ListWriter> writer_;
     std::set<std::string> writing_;
     int64_t migrating_ = 0, migrate_rev_ = 0;

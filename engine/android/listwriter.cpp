@@ -224,6 +224,10 @@ void ListWriter::put(CardJob& j) const
     j.to = e == ENOENT ? j.source : "";
     fresh(j, dir_part(j.source));
     j.kept = j.wrote != j.source;
+    if (j.kept && !e && !j.err) {
+        j.card_bytes = std::move(raw);
+        j.card_err = 0;
+    }
 }
 
 void ListWriter::make(CardJob& j) const
@@ -284,7 +288,7 @@ bool ListWriter::fresh(CardJob& j, const std::string& dir) const
             if (it != reserved_.end())
                 reserved_.erase(it);
         }
-        if (e == EEXIST || (e && at == j.to))
+        if (e == EEXIST)
             continue;
         j.err = e;
         if (e)

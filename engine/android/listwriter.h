@@ -46,6 +46,8 @@ struct CardJob {
     bool kept = false, bare = false, claimed = false;
     std::string wrote;
     CardBase now;
+    std::vector<uint8_t> card_bytes;
+    int card_err = -1;
 };
 
 constexpr size_t kCardCap = 1u << 20;
