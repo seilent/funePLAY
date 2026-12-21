@@ -451,28 +451,28 @@ EqStoreConfig eq_config(const CoreConfig& c, std::function<void()> wake)
     return e;
 }
 
-int stage_of(const w::Call& c) { return c.correction ? kEqCorrection : kEqUser; }
+int slot_of(const w::Call& c) { return c.correction ? eq_correction_slot(kEqHeadphones) : kEqHeadphones; }
 
 EqFilter eq_filter(const w::EqFilter& f)
 {
     return {fa::BandType(uint8_t(f.type)), f.milli_hz, f.gain10, f.q100};
 }
 
-w::EqView eq_view(const EqStore& s, int stage)
+w::EqView eq_view(const EqStore& s, int slot)
 {
     w::EqView v;
-    v.on = s.on(stage);
-    v.key = s.key(stage);
+    v.on = s.on(slot);
+    v.key = s.key(slot);
     v.presets = s.presets();
-    if (const EqCurve* c = s.shown(stage)) {
+    if (const EqCurve* c = s.shown(slot)) {
         w::EqCurve shown;
         shown.preamp10 = c->preamp10;
         for (const EqFilter& f : c->filters)
             shown.filters.push_back({w::EqFilterType(int32_t(f.type)), f.milli_hz, f.gain10, f.q100});
         v.shown = shown;
     }
-    v.missing = s.missing(stage);
-    const EqLevels& l = s.levels();
+    v.missing = s.missing(slot);
+    const EqLevels& l = s.levels(slot % kEqOutputs);
     v.levels.level = l.level;
     v.levels.rate = int32_t(l.rate);
     v.levels.dsd = l.dsd;
@@ -485,7 +485,7 @@ w::EqView eq_view(const EqStore& s, int stage)
     if (l.has_alone)
         v.levels.alone_peak10 = l.alone_peak10;
     v.levels.corrected = l.corrected;
-    std::string origin = s.origin(stage);
+    std::string origin = s.origin(slot);
     if (!origin.empty())
         v.origin = origin;
     return v;
@@ -1627,6 +1627,16 @@ void Core::on_fact(const Fact& f)
         for (const BtOut& o : f.outs.bt_outs)
             fd::log_info("funeplayer: bt out %d addr %s\n", int(o.id), addr_form(o.addr));
 #endif
+        const BtOut* head = f.outs.bt_outs.empty() ? nullptr : &f.outs.bt_outs.front();
+        for (const BtOut& o : f.outs.bt_outs)
+            if (o.id == primary_.open_id())
+                head = &o;
+        eq_.set_headset(head ? head->addr : std::string(), head ? head->name : std::string());
+        if (f.outs.bonds_known)
+            for (const std::string& k : eq_.headsets())
+                if (std::find(f.outs.bonds.begin(), f.outs.bonds.end(), k) == f.outs.bonds.end())
+                    eq_.forget_headset(k, now_ms());
+        apply_eq();
         bool changed = f.outs.bt != outs_.bt || f.outs.bt_id != outs_.bt_id || f.outs.wired != outs_.wired;
         if (facts_ && f.outs.bt && (!outs_.bt || f.outs.bt_id > outs_.bt_id))
             newest_ = Newest::Bt;
@@ -2919,11 +2929,11 @@ void Core::sync()
     snd.tag = w::Item::SoundState;
     snd.sound = sound();
     items.push_back(snd);
-    eq_.set_output(eng_.eq_capped(), dop_now_.load(), eq_dsd_, eng_.dop_stream_trim());
+    eq_.set_output(eq_output(), eng_.eq_capped(), dop_now_.load(), eq_dsd_, eng_.dop_stream_trim());
     w::Item eq;
     eq.tag = w::Item::EqState;
-    eq.view = eq_view(eq_, kEqUser);
-    eq.correction = eq_view(eq_, kEqCorrection);
+    eq.view = eq_view(eq_, kEqHeadphones);
+    eq.correction = eq_view(eq_, eq_correction_slot(kEqHeadphones));
     items.push_back(eq);
     w::Item dac;
     dac.tag = w::Item::DacState;
@@ -3861,10 +3871,17 @@ bool Core::apply_dop()
 
 void Core::apply_eq()
 {
-    if (eq_.generation() == eq_gen_)
-        return;
-    eq_gen_ = eq_.generation();
-    eng_.set_eq(eq_.make_set().release(), fa::EqOut::Dac);
+    for (int o = 0; o < kEqOutputs; o++) {
+        if (eq_.generation(o) == eq_gen_[o])
+            continue;
+        eq_gen_[o] = eq_.generation(o);
+        eng_.set_eq(eq_.make_set(o).release(), o == kEqHeadphones ? fa::EqOut::Dac : fa::EqOut::Pipe);
+    }
+}
+
+int Core::eq_output() const
+{
+    return gate_.want() == Route::Usb || primary_.dac() ? kEqHeadphones : kEqBluetooth;
 }
 
 void Core::reply_eq()
@@ -4108,39 +4125,39 @@ w::Reply Core::run(const w::Call& c, int64_t id, bool& owed)
             return w::Reply::done();
         return volume(volume_step(volume_.volume(), c.value, sound_.volume_step));
     case w::Call::EqOn:
-        return eq_reply(eq_.set_on(stage_of(c), c.on, now_ms()));
+        return eq_reply(eq_.set_on(slot_of(c), c.on, now_ms()));
     case w::Call::EqPick:
-        return eq_reply(eq_.pick(stage_of(c), c.key, now_ms()));
+        return eq_reply(eq_.pick(slot_of(c), c.key, now_ms()));
     case w::Call::EqPreamp:
-        return eq_reply(eq_.set_preamp(stage_of(c), c.value, now_ms()));
+        return eq_reply(eq_.set_preamp(slot_of(c), c.value, now_ms()));
     case w::Call::EqFilterSet:
-        return eq_reply(eq_.set_filter(stage_of(c), c.index, c.part, c.value, now_ms()));
+        return eq_reply(eq_.set_filter(slot_of(c), c.index, c.part, c.value, now_ms()));
     case w::Call::EqAdd:
-        return eq_reply(eq_.add_filter(stage_of(c), eq_filter(c.filter), now_ms()));
+        return eq_reply(eq_.add_filter(slot_of(c), eq_filter(c.filter), now_ms()));
     case w::Call::EqRemove:
-        return eq_reply(eq_.remove_filter(stage_of(c), now_ms()));
+        return eq_reply(eq_.remove_filter(slot_of(c), now_ms()));
     case w::Call::EqSave:
-        return eq_reply(eq_.save_preset(stage_of(c), now_ms()));
+        return eq_reply(eq_.save_preset(slot_of(c), now_ms()));
     case w::Call::EqReset:
-        return eq_reply(eq_.reset_custom(stage_of(c), now_ms()));
+        return eq_reply(eq_.reset_custom(slot_of(c), now_ms()));
     case w::Call::EqDelete:
         return eq_reply(eq_.delete_preset(c.key, now_ms()));
     case w::Call::EqImport: {
         EqResult r;
-        owed = !eq_.import(id, stage_of(c), c.name, c.text, now_ms(), r);
+        owed = !eq_.import(id, slot_of(c), c.name, c.text, now_ms(), r);
         return eq_reply(r);
     }
     case w::Call::EqUpdate:
-        return eq_reply(eq_.update_preset(stage_of(c), c.name, now_ms()));
+        return eq_reply(eq_.update_preset(slot_of(c), c.name, now_ms()));
     case w::Call::EqExport:
         return eq_reply(eq_.export_text(c.key));
     case w::Call::EqRename:
         return eq_reply(eq_.rename_preset(c.key, c.name, now_ms()));
     case w::Call::EqMark:
-        eq_.mark(stage_of(c), c.id);
+        eq_.mark(slot_of(c), c.id);
         return w::Reply::done();
     case w::Call::EqRestore:
-        return eq_reply(eq_.restore(stage_of(c), c.id, now_ms()));
+        return eq_reply(eq_.restore(slot_of(c), c.id, now_ms()));
     case w::Call::PlaylistRename:
         return shelf_.rename_list(c.id, c.name);
     case w::Call::SetOffset:

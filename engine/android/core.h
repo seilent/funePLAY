@@ -79,6 +79,8 @@ struct Sinks {
     std::string bt_addr;
     bool wired = false;
     std::vector<BtOut> bt_outs;
+    bool bonds_known = false;
+    std::vector<std::string> bonds;
 };
 
 class CoreHost {
@@ -459,6 +461,7 @@ private:
     void end_leave(bool resume);
     bool deferred(const w::Call& c);
     void apply_eq();
+    int eq_output() const;
     void reply_eq();
     w::Reply delete_tracks(const w::Call& c, int64_t id, bool& owed);
     int32_t reply_deleted(const DelBatch& b);
@@ -563,7 +566,7 @@ private:
     uint8_t offers_ = kOffersAll;
     w::Opt<w::Output> echo_;
     int64_t echo_until_ = -1;
-    uint32_t eq_gen_ = 0;
+    uint32_t eq_gen_[kEqOutputs] = {};
     int eq_dsd_ = 0;
     w::Anchor anchor_;
     std::vector<int64_t> sig_;

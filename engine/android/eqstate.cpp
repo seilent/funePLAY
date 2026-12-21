@@ -63,7 +63,7 @@ bool name_ok(const std::string& name)
         if (name.size() >= tail.size() && name.compare(name.size() - tail.size(), tail.size(), tail) == 0)
             return false;
     std::string l = lower(name);
-    return l != "off" && l != "flat" && l != "custom";
+    return l != "off" && l != "flat" && l != "custom" && l != kEqDefault;
 }
 
 bool name_less(const std::string& a, const std::string& b)
@@ -207,7 +207,7 @@ void put_slot(w::Writer& o, const EqSlot& t)
 
 }
 
-EqStore::EqStore(EqStoreConfig c) : c_(std::move(c)), slots_{blank(), blank()}
+EqStore::EqStore(EqStoreConfig c) : c_(std::move(c)), slots_{blank(), blank(), blank(), blank()}, bt_default_(blank())
 {
     if (!c_.fit)
         c_.fit = [](const std::string& text, const std::atomic<bool>* cancel) { return eq_import(text, cancel); };
@@ -224,12 +224,29 @@ void EqStore::load()
     std::vector<uint8_t> b;
     if (read_store(c_.dir + "/" + kEqStateFile, b)) {
         w::Reader in(b.data(), b.size());
-        EqSlot user = read_slot(in), corr = blank();
+        std::array<EqSlot, kEqSlots> got = slots_;
+        std::map<std::string, EqSlot> owns;
+        got[kEqHeadphones] = read_slot(in);
         if (in.ok() && !in.done())
-            corr = read_slot(in);
-        if (in.done() && !user.key.empty() && !corr.key.empty()) {
-            slots_[kEqUser] = user;
-            slots_[kEqCorrection] = corr;
+            got[eq_correction_slot(kEqHeadphones)] = read_slot(in);
+        if (in.ok() && !in.done()) {
+            got[kEqBluetooth] = read_slot(in);
+            got[kEqBtCorrection] = read_slot(in);
+        }
+        if (in.ok() && !in.done()) {
+            int32_t n = in.i32();
+            if (n < 0)
+                in.fail();
+            for (int32_t i = 0; i < n && in.ok(); i++) {
+                std::string k = in.str();
+                EqSlot t = read_slot(in);
+                if (k.empty() || t.key.empty() || !owns.emplace(k, t).second)
+                    in.fail();
+            }
+        }
+        if (in.done() && std::none_of(got.begin(), got.end(), [](const EqSlot& t) { return t.key.empty(); })) {
+            slots_ = got;
+            owns_ = std::move(owns);
         }
     }
     std::vector<std::string> names;
@@ -288,7 +305,7 @@ std::string EqStore::origin(int s) const
 bool EqStore::missing(int s) const
 {
     const std::string& k = key(s);
-    return k != kEqOff && k != kEqCustom && !find(k);
+    return k != kEqOff && k != kEqCustom && !(s == kEqBtCorrection && k == kEqDefault) && !find(k);
 }
 
 const EqCurve* EqStore::shown(int s) const
@@ -364,12 +381,14 @@ bool EqStore::write_preset(const std::string& name, const EqCurve& c) const
     return false;
 }
 
-EqStore::Undo EqStore::point() const { return {slots_, presets_}; }
+EqStore::Undo EqStore::point() const { return {slots_, presets_, bt_default_, owns_}; }
 
 void EqStore::undo(Undo u)
 {
     slots_ = std::move(u.slots);
     presets_ = std::move(u.presets);
+    bt_default_ = std::move(u.bt_default);
+    owns_ = std::move(u.owns);
 }
 
 EqCurve* EqStore::editable(int s, EqResult& r)
@@ -407,21 +426,104 @@ EqResult EqStore::set_on(int s, bool on, int64_t now)
     EqSlot& t = slots_[size_t(s)];
     if (on != t.on) {
         t.on = on;
-        changed(now);
+        changed(s, now);
     }
     return {};
 }
 
 EqResult EqStore::pick(int s, const std::string& key, int64_t now)
 {
+    if (s == kEqBtCorrection && key == kEqDefault)
+        return pick_default(now);
     EqSlot& t = slots_[size_t(s)];
     if (key == t.key)
         return {};
     if (key != kEqOff && key != kEqCustom && !find(key))
         return answer(EqAnswer::Refused);
     t.key = key;
-    changed(now);
+    changed(s, now);
     return {};
+}
+
+EqResult EqStore::pick_default(int64_t now)
+{
+    if (headset_.empty() || follow_)
+        return answer(EqAnswer::Refused);
+    const EqSlot& t = slots_[kEqBtCorrection];
+    EqResult r;
+    if (unsaved(t.custom)) {
+        if (full())
+            return answer(EqAnswer::NoSpace);
+        r.name = next_name();
+        Undo was = point();
+        add(r.name, normal(profile_of(t.custom)));
+        if (!write_preset(r.name, find(r.name)->curve)) {
+            undo(std::move(was));
+            r.answer = EqAnswer::Failed;
+            return r;
+        }
+    }
+    unfork(now);
+    return r;
+}
+
+void EqStore::unfork(int64_t now)
+{
+    if (headset_.empty() || follow_)
+        return;
+    if (fitting_ && fit_slot_ == kEqBtCorrection)
+        fit_slot_ = -1;
+    follow_ = true;
+    slots_[kEqBtCorrection] = bt_default_;
+    changed(-1, now);
+}
+
+void EqStore::set_headset(const std::string& key, const std::string& name)
+{
+    headset_name_ = key.empty() ? std::string() : name;
+    if (key == headset_)
+        return;
+    EqSlot& t = slots_[kEqBtCorrection];
+    target_++;
+    if (fitting_ && fit_slot_ == kEqBtCorrection)
+        fit_slot_ = -1;
+    if (headset_.empty())
+        bt_default_ = t;
+    else if (!follow_)
+        owns_[headset_] = t;
+    headset_ = key;
+    auto it = owns_.find(key);
+    if (!key.empty() && it != owns_.end()) {
+        t = it->second;
+        owns_.erase(it);
+        follow_ = false;
+    } else {
+        t = bt_default_;
+        follow_ = !key.empty();
+    }
+    refresh();
+}
+
+std::vector<std::string> EqStore::headsets() const
+{
+    std::vector<std::string> out;
+    if (!headset_.empty() && !follow_)
+        out.push_back(headset_);
+    for (const auto& kv : owns_)
+        out.push_back(kv.first);
+    return out;
+}
+
+void EqStore::forget_headset(const std::string& key, int64_t now)
+{
+    if (key.empty())
+        return;
+    if (key == headset_) {
+        unfork(now);
+        return;
+    }
+    if (owns_.erase(key))
+        changed(-1, now);
 }
 
 EqResult EqStore::set_preamp(int s, int preamp10, int64_t now)
@@ -437,7 +539,7 @@ EqResult EqStore::set_preamp(int s, int preamp10, int64_t now)
     if (!c)
         return r;
     c->preamp10 = v;
-    changed(now);
+    changed(s, now);
     return r;
 }
 
@@ -469,7 +571,7 @@ EqResult EqStore::set_filter(int s, int index, EqPart part, int value, int64_t n
     if (!c)
         return r;
     c->filters[size_t(index)] = f;
-    changed(now);
+    changed(s, now);
     return r;
 }
 
@@ -483,7 +585,7 @@ EqResult EqStore::add_filter(int s, const EqFilter& f, int64_t now)
     if (!c)
         return r;
     c->filters.push_back(clamped(f));
-    changed(now);
+    changed(s, now);
     return r;
 }
 
@@ -497,7 +599,7 @@ EqResult EqStore::remove_filter(int s, int64_t now)
     if (!c)
         return r;
     c->filters.pop_back();
-    changed(now);
+    changed(s, now);
     return r;
 }
 
@@ -518,7 +620,7 @@ EqResult EqStore::save_preset(int s, int64_t now)
         r.answer = EqAnswer::Failed;
         return r;
     }
-    changed(now);
+    changed(s, now);
     return r;
 }
 
@@ -532,7 +634,7 @@ EqResult EqStore::reset_custom(int s, int64_t now)
         return {};
     t.custom = f;
     t.origin.clear();
-    changed(now);
+    changed(s, now);
     return {};
 }
 
@@ -546,7 +648,7 @@ EqResult EqStore::delete_preset(const std::string& key, int64_t now)
     Undo was = point();
     presets_.erase(std::find_if(presets_.begin(), presets_.end(), [&](const Preset& p) { return p.name == name; }));
     bool moved = false;
-    for (EqSlot& t : slots_) {
+    auto fix = [&](EqSlot& t) {
         if (t.key == name) {
             t.key = kEqOff;
             moved = true;
@@ -555,7 +657,13 @@ EqResult EqStore::delete_preset(const std::string& key, int64_t now)
             t.origin.clear();
             moved = true;
         }
-    }
+    };
+    for (EqSlot& t : slots_)
+        fix(t);
+    if (!headset_.empty())
+        fix(bt_default_);
+    for (auto& kv : owns_)
+        fix(kv.second);
     if (::unlink(preset_path(name).c_str()) != 0 && errno != ENOENT) {
         undo(std::move(was));
         r.answer = EqAnswer::Failed;
@@ -563,7 +671,7 @@ EqResult EqStore::delete_preset(const std::string& key, int64_t now)
     }
     fd::fsync_dir(c_.dir + "/eq");
     if (moved)
-        changed(now);
+        changed(-1, now);
     return r;
 }
 
@@ -588,7 +696,7 @@ EqResult EqStore::update_preset(int s, const std::string& name, int64_t now)
         if (p.name == name)
             p.curve = c;
     t.key = name;
-    changed(now);
+    changed(s, now);
     return r;
 }
 
@@ -624,7 +732,7 @@ EqResult EqStore::rename_preset(const std::string& key, const std::string& name,
     add(name, c);
     r.name = name;
     bool moved = false;
-    for (EqSlot& t : slots_) {
+    auto fix = [&](EqSlot& t) {
         if (t.key == key) {
             t.key = name;
             moved = true;
@@ -633,10 +741,16 @@ EqResult EqStore::rename_preset(const std::string& key, const std::string& name,
             t.origin = name;
             moved = true;
         }
-    }
+    };
+    for (EqSlot& t : slots_)
+        fix(t);
+    if (!headset_.empty())
+        fix(bt_default_);
+    for (auto& kv : owns_)
+        fix(kv.second);
     if (!moved)
         return r;
-    changed(now);
+    changed(-1, now);
     if (write_state())
         dirty_ = false;
     else
@@ -644,18 +758,25 @@ EqResult EqStore::rename_preset(const std::string& key, const std::string& name,
     return r;
 }
 
-void EqStore::mark(int s, int64_t id) { marks_[size_t(s)] = {id, slots_[size_t(s)]}; }
+void EqStore::mark(int s, int64_t id)
+{
+    marks_[size_t(s)] = {id, slots_[size_t(s)], target_, s == kEqBtCorrection && !headset_.empty() && follow_};
+}
 
 EqResult EqStore::restore(int s, int64_t id, int64_t now)
 {
     const Mark& m = marks_[size_t(s)];
-    if (id == 0 || id != m.id)
+    if (id == 0 || id != m.id || (s == kEqBtCorrection && m.target != target_))
         return answer(EqAnswer::Refused);
+    if (m.follow) {
+        unfork(now);
+        return {};
+    }
     EqSlot& t = slots_[size_t(s)];
     if (t == m.slot)
         return {};
     t = m.slot;
-    changed(now);
+    changed(s, now);
     return {};
 }
 
@@ -686,7 +807,7 @@ bool EqStore::import(int64_t id, int s, const std::string& name, const std::stri
     }
     fa::EqProfile p;
     if (fa::parse_autoeq(text, p, &r.log)) {
-        adopt(s, cut(name, " ParametricEQ"), normal(p), true, now, r);
+        adopt(s, cut(name, " ParametricEQ"), normal(p), now, r);
         return true;
     }
     std::vector<double> fq, gn;
@@ -716,16 +837,15 @@ bool EqStore::import(int64_t id, int s, const std::string& name, const std::stri
     return false;
 }
 
-void EqStore::adopt(int s, const std::string& name, const EqCurve& c, bool move, int64_t now, EqResult& r)
+void EqStore::adopt(int s, const std::string& name, const EqCurve& c, int64_t now, EqResult& r)
 {
     r.answer = EqAnswer::Done;
-    EqSlot& t = slots_[size_t(s)];
     const Preset* same = named(name);
     if (same && same->curve == c) {
         r.name = same->name;
-        if (move && t.key != r.name) {
-            t.key = r.name;
-            changed(now);
+        if (s >= 0 && slots_[size_t(s)].key != r.name) {
+            slots_[size_t(s)].key = r.name;
+            changed(s, now);
         }
         return;
     }
@@ -741,15 +861,15 @@ void EqStore::adopt(int s, const std::string& name, const EqCurve& c, bool move,
     }
     Undo was = point();
     add(r.name, c);
-    if (move)
-        t.key = r.name;
+    if (s >= 0)
+        slots_[size_t(s)].key = r.name;
     if (!write_preset(r.name, c)) {
         undo(std::move(was));
         r.answer = EqAnswer::Failed;
         return;
     }
-    if (t.key != was.slots[size_t(s)].key)
-        changed(now);
+    if (s >= 0 && slots_[size_t(s)].key != was.slots[size_t(s)].key)
+        changed(s, now);
     else
         refresh();
 }
@@ -767,31 +887,37 @@ void EqStore::fitted(const EqImport& got, int64_t now)
         r.answer = EqAnswer::Refused;
         r.name = fit_name_;
     } else {
-        adopt(fit_slot_, fit_name_, normal(p), key(fit_slot_) == fit_key_, now, r);
+        adopt(fit_slot_ >= 0 && key(fit_slot_) == fit_key_ ? fit_slot_ : -1, fit_name_, normal(p), now, r);
     }
     reply_.id = fit_id_;
     reply_.result = std::move(r);
     owed_ = true;
 }
 
-bool EqStore::set_output(uint32_t cap, bool dop_now, int dsd, int trim)
+bool EqStore::set_output(int out, uint32_t cap, bool dop_now, int dsd, int trim)
 {
-    bool dop = dop_now && dsd > 0;
-    uint32_t c = dop ? 0 : cap;
-    EqLevels v = levels_;
-    v.level = int(c & 3);
-    v.rate = fa::eq_cap_rate(c);
-    v.dsd = fa::eq_cap_dsd(c);
-    v.dop = dop;
-    v.dop_trim = dop ? trim : 0;
-    bool moved = v.level != levels_.level || v.rate != levels_.rate || v.dsd != levels_.dsd || v.dop != levels_.dop ||
-                 v.dop_trim != levels_.dop_trim;
-    levels_ = v;
+    bool moved = false;
+    for (int i = 0; i < kEqOutputs; i++) {
+        bool dop = i == out && i == kEqHeadphones && dop_now && dsd > 0;
+        uint32_t c = i == out && !dop ? cap : 0;
+        EqLevels& l = outs_[size_t(i)].levels;
+        EqLevels v = l;
+        v.level = int(c & 3);
+        v.rate = fa::eq_cap_rate(c);
+        v.dsd = fa::eq_cap_dsd(c);
+        v.dop = dop;
+        v.dop_trim = dop ? trim : 0;
+        moved = moved || v.level != l.level || v.rate != l.rate || v.dsd != l.dsd || v.dop != l.dop ||
+                v.dop_trim != l.dop_trim;
+        l = v;
+    }
     return moved;
 }
 
-void EqStore::changed(int64_t now)
+void EqStore::changed(int s, int64_t now)
 {
+    if (s == kEqBtCorrection)
+        follow_ = false;
     dirty_ = true;
     stuck_ = false;
     changed_ = now;
@@ -800,82 +926,86 @@ void EqStore::changed(int64_t now)
 
 void EqStore::refresh(bool here)
 {
-    bool moved = false;
-    for (int s = 0; s < kEqStages; s++) {
-        const EqCurve* c = on(s) ? shown(s) : nullptr;
-        if (c ? wanted_on_[s] && *c == wanted_[s] : !wanted_on_[s])
+    for (int out = 0; out < kEqOutputs; out++) {
+        Out& o = outs_[size_t(out)];
+        bool moved = false;
+        for (int st = 0; st < kStages; st++) {
+            int s = st == kUser ? out : eq_correction_slot(out);
+            const EqCurve* c = on(s) ? shown(s) : nullptr;
+            if (c ? wanted_on_[s] && *c == wanted_[s] : !wanted_on_[s])
+                continue;
+            wanted_on_[s] = c != nullptr;
+            wanted_[s] = c ? *c : EqCurve();
+            o.want.stage[st] = wanted_on_[s];
+            o.want.curve[st] = c ? profile_of(*c) : fa::EqProfile();
+            moved = true;
+        }
+        o.levels.corrected = wanted_on_[eq_correction_slot(out)];
+        if (!moved)
             continue;
-        wanted_on_[s] = c != nullptr;
-        wanted_[s] = c ? *c : EqCurve();
-        want_.stage[s] = wanted_on_[s];
-        want_.curve[s] = c ? profile_of(*c) : fa::EqProfile();
-        moved = true;
+        o.want_gen++;
+        if (fits(out, o.want)) {
+            apply(out, o.want, o.want_gen);
+            continue;
+        }
+        fa::EqProfile set;
+        fa::eq_merge(&o.want.curve[kCorrection], &o.want.curve[kUser], set);
+        if (!here) {
+            queue(out, kPair, o.want_gen, set, o.want);
+            continue;
+        }
+        c_.scan(set, true, o.pair);
+        apply(out, o.want, o.want_gen);
     }
-    levels_.corrected = wanted_on_[kEqCorrection];
-    if (!moved)
-        return;
-    want_gen_++;
-    if (fits(want_)) {
-        apply(want_, want_gen_);
-        return;
-    }
-    fa::EqProfile set;
-    fa::eq_merge(&want_.curve[kEqCorrection], &want_.curve[kEqUser], set);
-    if (!here) {
-        queue(kPair, want_gen_, set, want_);
-        return;
-    }
-    c_.scan(set, true, pair_);
-    apply(want_, want_gen_);
 }
 
-bool EqStore::fits(const Want& w) const
+bool EqStore::fits(int out, const Want& w) const
 {
-    if (!w.stage[kEqCorrection] || !w.stage[kEqUser])
+    if (!w.stage[kCorrection] || !w.stage[kUser])
         return true;
     fa::EqProfile set;
-    fa::EqStages s = fa::eq_merge(&w.curve[kEqCorrection], &w.curve[kEqUser], set);
-    return !s.two() || pair_.fits(set, true);
+    fa::EqStages s = fa::eq_merge(&w.curve[kCorrection], &w.curve[kUser], set);
+    return !s.two() || outs_[size_t(out)].pair.fits(set, true);
 }
 
-void EqStore::apply(const Want& w, uint32_t gen)
+void EqStore::apply(int out, const Want& w, uint32_t gen)
 {
-    const fa::EqProfile* c = w.stage[kEqCorrection] ? &w.curve[kEqCorrection] : nullptr;
-    const fa::EqProfile* u = w.stage[kEqUser] ? &w.curve[kEqUser] : nullptr;
-    fa::EqStages s = fa::combine_eq(c, u, set_, &pair_);
-    applied_ = w;
-    applied_gen_ = gen;
-    has_set_ = c || u;
-    two_ = s.two();
-    alone_ = fa::EqProfile();
-    if (two_)
-        fa::combine_eq(c, nullptr, alone_);
-    gen_++;
-    levels_.has_preamp = has_set_;
-    levels_.preamp10 = int(std::lround(set_.preamp * 10));
-    if (!two_)
-        levels_.has_alone = false;
-    if (!has_set_)
+    Out& o = outs_[size_t(out)];
+    const fa::EqProfile* c = w.stage[kCorrection] ? &w.curve[kCorrection] : nullptr;
+    const fa::EqProfile* u = w.stage[kUser] ? &w.curve[kUser] : nullptr;
+    fa::EqStages s = fa::combine_eq(c, u, o.set, &o.pair);
+    o.applied_gen = gen;
+    o.has_set = c || u;
+    o.two = s.two();
+    o.alone = fa::EqProfile();
+    if (o.two)
+        fa::combine_eq(c, nullptr, o.alone);
+    o.gen++;
+    o.levels.has_preamp = o.has_set;
+    o.levels.preamp10 = int(std::lround(o.set.preamp * 10));
+    if (!o.two)
+        o.levels.has_alone = false;
+    if (!o.has_set)
         return;
-    if (!two_) {
-        queue(kSet, gen, set_, w);
-        return;
-    }
-    levels_.peak10 = fa::eq_tenths_up(set_.preamp + pair_.tp);
-    levels_.has_peak = true;
-    if (!alone_peaks_.fits(alone_, false)) {
-        queue(kAlone, gen, alone_, w);
+    if (!o.two) {
+        queue(out, kSet, gen, o.set, w);
         return;
     }
-    levels_.alone_peak10 = fa::eq_tenths_up(alone_.preamp + alone_peaks_.tp);
-    levels_.has_alone = true;
+    o.levels.peak10 = fa::eq_tenths_up(o.set.preamp + o.pair.tp);
+    o.levels.has_peak = true;
+    if (!o.alone_peaks.fits(o.alone, false)) {
+        queue(out, kAlone, gen, o.alone, w);
+        return;
+    }
+    o.levels.alone_peak10 = fa::eq_tenths_up(o.alone.preamp + o.alone_peaks.tp);
+    o.levels.has_alone = true;
 }
 
-void EqStore::queue(Kind k, uint32_t gen, const fa::EqProfile& set, const Want& w)
+void EqStore::queue(int out, Kind k, uint32_t gen, const fa::EqProfile& set, const Want& w)
 {
     {
         std::lock_guard<std::mutex> l(mu_);
-        ScanJob& j = jobs_[k];
+        ScanJob& j = jobs_[out][k];
         j.want = true;
         j.gen = gen;
         j.set = set;
@@ -885,16 +1015,17 @@ void EqStore::queue(Kind k, uint32_t gen, const fa::EqProfile& set, const Want& 
     cv_.notify_all();
 }
 
-std::unique_ptr<fa::EqSet> EqStore::make_set() const
+std::unique_ptr<fa::EqSet> EqStore::make_set(int out) const
 {
-    return std::unique_ptr<fa::EqSet>(fa::build_eq_set(has_set_ ? &set_ : nullptr, two_ ? &alone_ : nullptr));
+    const Out& o = outs_[size_t(out)];
+    return std::unique_ptr<fa::EqSet>(fa::build_eq_set(o.has_set ? &o.set : nullptr, o.two ? &o.alone : nullptr));
 }
 
 bool EqStore::land(int64_t now)
 {
     bool fit = false;
     EqImport got;
-    ScanDone d[kKinds];
+    ScanDone d[kEqOutputs][kKinds];
     {
         std::lock_guard<std::mutex> l(mu_);
         if (fit_done_) {
@@ -902,34 +1033,39 @@ bool EqStore::land(int64_t now)
             fit = true;
             got = std::move(fit_got_);
         }
-        for (int k = 0; k < kKinds; k++) {
-            if (!dones_[k].done)
-                continue;
-            d[k] = dones_[k];
-            dones_[k].done = false;
-        }
+        for (int out = 0; out < kEqOutputs; out++)
+            for (int k = 0; k < kKinds; k++) {
+                if (!dones_[out][k].done)
+                    continue;
+                d[out][k] = dones_[out][k];
+                dones_[out][k].done = false;
+            }
     }
     bool moved = false;
-    if (d[kPair].done) {
-        pair_ = d[kPair].peaks;
-        if (d[kPair].gen > applied_gen_)
-            apply(d[kPair].from, d[kPair].gen);
-        if (want_gen_ > applied_gen_ && fits(want_))
-            apply(want_, want_gen_);
-        moved = true;
-    }
-    if (d[kAlone].done) {
-        alone_peaks_ = d[kAlone].peaks;
-        if (two_ && d[kAlone].gen == applied_gen_) {
-            levels_.alone_peak10 = fa::eq_tenths_up(alone_.preamp + alone_peaks_.tp);
-            levels_.has_alone = true;
+    for (int out = 0; out < kEqOutputs; out++) {
+        Out& o = outs_[size_t(out)];
+        const ScanDone* e = d[out];
+        if (e[kPair].done) {
+            o.pair = e[kPair].peaks;
+            if (e[kPair].gen > o.applied_gen)
+                apply(out, e[kPair].from, e[kPair].gen);
+            if (o.want_gen > o.applied_gen && fits(out, o.want))
+                apply(out, o.want, o.want_gen);
             moved = true;
         }
-    }
-    if (d[kSet].done && !two_ && d[kSet].gen == applied_gen_) {
-        levels_.peak10 = fa::eq_tenths_up(set_.preamp + d[kSet].peaks.tp);
-        levels_.has_peak = true;
-        moved = true;
+        if (e[kAlone].done) {
+            o.alone_peaks = e[kAlone].peaks;
+            if (o.two && e[kAlone].gen == o.applied_gen) {
+                o.levels.alone_peak10 = fa::eq_tenths_up(o.alone.preamp + o.alone_peaks.tp);
+                o.levels.has_alone = true;
+                moved = true;
+            }
+        }
+        if (e[kSet].done && !o.two && e[kSet].gen == o.applied_gen) {
+            o.levels.peak10 = fa::eq_tenths_up(o.set.preamp + e[kSet].peaks.tp);
+            o.levels.has_peak = true;
+            moved = true;
+        }
     }
     if (fit && fitting_) {
         fitted(got, now);
@@ -950,8 +1086,20 @@ bool EqStore::take_reply(EqReply& out)
 bool EqStore::write_state() const
 {
     w::Writer o;
-    put_slot(o, slots_[kEqUser]);
-    put_slot(o, slots_[kEqCorrection]);
+    put_slot(o, slots_[kEqHeadphones]);
+    put_slot(o, slots_[eq_correction_slot(kEqHeadphones)]);
+    put_slot(o, slots_[kEqBluetooth]);
+    put_slot(o, bt_default());
+    bool own = !headset_.empty() && !follow_;
+    o.i32(int32_t(owns_.size() + (own ? 1 : 0)));
+    if (own) {
+        o.str(headset_);
+        put_slot(o, slots_[kEqBtCorrection]);
+    }
+    for (const auto& kv : owns_) {
+        o.str(kv.first);
+        put_slot(o, kv.second);
+    }
     std::vector<uint8_t> b = seal_store(o);
     if (fd::write_atomic(c_.dir + "/" + kEqStateFile, b.data(), b.size()))
         return true;
@@ -1016,14 +1164,19 @@ void EqStore::run()
 {
     fd::lower_priority(10, true);
     std::unique_lock<std::mutex> l(mu_);
+    constexpr int kJobs = kEqOutputs * kKinds;
+    auto next = [this]() {
+        int i = 0;
+        while (i < kJobs && !jobs_[i / kKinds][i % kKinds].want)
+            i++;
+        return i;
+    };
     for (;;) {
-        cv_.wait(l, [this] { return quit_ || fit_want_ || jobs_[kPair].want || jobs_[kAlone].want || jobs_[kSet].want; });
+        cv_.wait(l, [&] { return quit_ || fit_want_ || next() < kJobs; });
         if (quit_)
             return;
-        int k = 0;
-        while (k < kKinds && !jobs_[k].want)
-            k++;
-        if (k == kKinds) {
+        int i = next(), out = i / kKinds, k = i % kKinds;
+        if (i == kJobs) {
             fit_want_ = false;
             std::string text = std::move(fit_text_);
             l.unlock();
@@ -1032,13 +1185,13 @@ void EqStore::run()
             fit_got_ = std::move(got);
             fit_done_ = true;
         } else {
-            ScanJob j = jobs_[k];
-            jobs_[k].want = false;
+            ScanJob j = jobs_[out][k];
+            jobs_[out][k].want = false;
             l.unlock();
             fa::EqPeaks p;
             c_.scan(j.set, k == kPair, p);
             l.lock();
-            ScanDone& d = dones_[k];
+            ScanDone& d = dones_[out][k];
             d.done = true;
             d.gen = j.gen;
             d.from = j.from;

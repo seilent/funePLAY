@@ -1,9 +1,13 @@
 package net.seilent.funeplayer.engine
 
+import android.Manifest
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
@@ -44,7 +48,7 @@ internal fun rootAdd(tree: SafTree, uri: String): ByteArray = CoreCodec.encode {
     }
 }
 
-class JniNative(context: Context, leaseMs: Long, gates: OfferGates) : Native, OutputFacts {
+class JniNative(private val context: Context, leaseMs: Long, gates: OfferGates) : Native, OutputFacts {
     private val cuts = ThreadLocal<(() -> Boolean)?>()
     private val handle: Long
     private val dac: UsbDac
@@ -52,6 +56,7 @@ class JniNative(context: Context, leaseMs: Long, gates: OfferGates) : Native, Ou
     private val perfect: BitPerfect
     private var usbOut = false
     private var playing = false
+    private var bonds = false
 
     @Volatile
     var onUsb: () -> Unit = {}
@@ -153,7 +158,36 @@ class JniNative(context: Context, leaseMs: Long, gates: OfferGates) : Native, Ou
                 text(h.productName?.toString().orEmpty())
             }
         }
-        JniCore.sinks(handle, bt != null, bt?.id ?: -1, addr, outs.any { it.type in WIRED }, listed)
+        JniCore.sinks(handle, bt != null, bt?.id ?: -1, addr, outs.any { it.type in WIRED }, listed, bonded())
+    }
+
+    private fun bonded(): ByteArray? {
+        val held = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            Manifest.permission.BLUETOOTH_CONNECT
+        } else {
+            Manifest.permission.BLUETOOTH
+        }
+        if (ContextCompat.checkSelfPermission(context, held) != PackageManager.PERMISSION_GRANTED) return null
+        listenBonds()
+        val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter ?: return null
+        return try {
+            if (!adapter.isEnabled) return null
+            val addrs = adapter.bondedDevices.orEmpty().map { it.address }
+            if (!adapter.isEnabled) return null
+            CoreCodec.encode {
+                int(addrs.size)
+                for (a in addrs) text(a)
+            }
+        } catch (e: SecurityException) {
+            null
+        }
+    }
+
+    @Synchronized
+    private fun listenBonds() {
+        if (bonds) return
+        bonds = true
+        context.registerReceiver(Bonds(), IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED))
     }
 
     fun pushOffers(mask: Int): Boolean = JniCore.offers(handle, mask, OFFERS_WAIT_MS)
@@ -247,6 +281,10 @@ class JniNative(context: Context, leaseMs: Long, gates: OfferGates) : Native, Ou
                 Intent.ACTION_MEDIA_MOUNTED -> JniCore.mounted(handle, tree.mount(volume))
             }
         }
+    }
+
+    private inner class Bonds : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = sinks()
     }
 
     private inner class Level : BroadcastReceiver() {
@@ -569,7 +607,15 @@ object JniCore {
     external fun usbGranted(handle: Long, name: String, take: Boolean)
 
     @JvmStatic
-    external fun sinks(handle: Long, bt: Boolean, btId: Int, btAddr: String, wired: Boolean, btOuts: ByteArray)
+    external fun sinks(
+        handle: Long,
+        bt: Boolean,
+        btId: Int,
+        btAddr: String,
+        wired: Boolean,
+        btOuts: ByteArray,
+        bonds: ByteArray?,
+    )
 
     @JvmStatic
     external fun releaseDac(handle: Long, waitMs: Long): Boolean

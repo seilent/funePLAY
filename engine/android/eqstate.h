@@ -4,6 +4,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -18,8 +19,12 @@ namespace fp {
 
 constexpr char kEqOff[] = "off";
 constexpr char kEqCustom[] = "custom";
+constexpr char kEqDefault[] = "default";
 constexpr char kEqStateFile[] = "eqs.bin";
-constexpr int kEqUser = 0, kEqCorrection = 1, kEqStages = 2;
+constexpr int kEqOutputs = 2, kEqSlots = 2 * kEqOutputs;
+constexpr int kEqHeadphones = 0, kEqBluetooth = 1, kEqBtCorrection = kEqSlots - 1;
+
+inline int eq_correction_slot(int out) { return out + kEqOutputs; }
 
 using w::EqAnswer;
 using w::EqPart;
@@ -102,10 +107,14 @@ public:
     std::vector<std::string> presets() const;
     bool missing(int s) const;
     const EqCurve* shown(int s) const;
-    const fa::EqProfile* applied(int s) const { return applied_.stage[s] ? &applied_.curve[s] : nullptr; }
-    std::unique_ptr<fa::EqSet> make_set() const;
-    uint32_t generation() const { return gen_; }
-    const EqLevels& levels() const { return levels_; }
+    std::unique_ptr<fa::EqSet> make_set(int out) const;
+    uint32_t generation(int out) const { return outs_[size_t(out)].gen; }
+    const EqLevels& levels(int out) const { return outs_[size_t(out)].levels; }
+    const std::string& headset() const { return headset_; }
+    const std::string& headset_name() const { return headset_name_; }
+    uint32_t target() const { return target_; }
+    bool following() const { return follow_; }
+    const std::string& default_key() const { return bt_default().key; }
 
     EqResult set_on(int s, bool on, int64_t now);
     EqResult pick(int s, const std::string& key, int64_t now);
@@ -122,7 +131,10 @@ public:
     EqResult restore(int s, int64_t id, int64_t now);
     EqResult export_text(const std::string& key) const;
     bool import(int64_t id, int s, const std::string& name, const std::string& text, int64_t now, EqResult& r);
-    bool set_output(uint32_t cap, bool dop_now, int dsd, int trim);
+    bool set_output(int out, uint32_t cap, bool dop_now, int dsd, int trim);
+    void set_headset(const std::string& key, const std::string& name);
+    std::vector<std::string> headsets() const;
+    void forget_headset(const std::string& key, int64_t now);
 
     bool land(int64_t now);
     bool take_reply(EqReply& out);
@@ -138,18 +150,24 @@ private:
     };
 
     struct Undo {
-        std::array<EqSlot, kEqStages> slots;
+        std::array<EqSlot, kEqSlots> slots;
         std::vector<Preset> presets;
+        EqSlot bt_default;
+        std::map<std::string, EqSlot> owns;
     };
 
     struct Mark {
         int64_t id = 0;
         EqSlot slot;
+        uint32_t target = 0;
+        bool follow = false;
     };
 
+    enum Stage { kUser, kCorrection, kStages };
+
     struct Want {
-        bool stage[kEqStages] = {false, false};
-        fa::EqProfile curve[kEqStages];
+        bool stage[kStages] = {false, false};
+        fa::EqProfile curve[kStages];
     };
 
     enum Kind { kPair, kAlone, kSet, kKinds };
@@ -168,6 +186,15 @@ private:
         fa::EqPeaks peaks;
     };
 
+    struct Out {
+        Want want;
+        uint32_t want_gen = 0, applied_gen = 0, gen = 0;
+        bool has_set = false, two = false;
+        fa::EqProfile set, alone;
+        fa::EqPeaks pair, alone_peaks;
+        EqLevels levels;
+    };
+
     const Preset* find(const std::string& name) const;
     const Preset* named(const std::string& name) const;
     bool full() const;
@@ -181,35 +208,38 @@ private:
     Undo point() const;
     void undo(Undo u);
     EqCurve* editable(int s, EqResult& r);
-    void adopt(int s, const std::string& name, const EqCurve& c, bool move, int64_t now, EqResult& r);
+    void adopt(int s, const std::string& name, const EqCurve& c, int64_t now, EqResult& r);
     void fitted(const EqImport& got, int64_t now);
-    void changed(int64_t now);
+    void changed(int s, int64_t now);
     void refresh(bool here = false);
-    bool fits(const Want& w) const;
-    void apply(const Want& w, uint32_t gen);
-    void queue(Kind k, uint32_t gen, const fa::EqProfile& set, const Want& w);
+    bool fits(int out, const Want& w) const;
+    void apply(int out, const Want& w, uint32_t gen);
+    void queue(int out, Kind k, uint32_t gen, const fa::EqProfile& set, const Want& w);
+    const EqSlot& bt_default() const { return headset_.empty() ? slots_[kEqBtCorrection] : bt_default_; }
+    EqResult pick_default(int64_t now);
+    void unfork(int64_t now);
     bool write_state() const;
     void start_worker();
     void end_worker();
     void run();
 
     EqStoreConfig c_;
-    std::array<EqSlot, kEqStages> slots_;
-    std::array<Mark, kEqStages> marks_;
+    std::array<EqSlot, kEqSlots> slots_;
+    std::array<Mark, kEqSlots> marks_;
     std::vector<Preset> presets_;
-    EqLevels levels_;
-    bool wanted_on_[kEqStages] = {false, false};
-    EqCurve wanted_[kEqStages];
-    Want want_, applied_;
-    uint32_t want_gen_ = 0, applied_gen_ = 0, gen_ = 0;
-    bool has_set_ = false, two_ = false;
-    fa::EqProfile set_, alone_;
-    fa::EqPeaks pair_, alone_peaks_;
+    bool wanted_on_[kEqSlots] = {};
+    EqCurve wanted_[kEqSlots];
+    std::array<Out, kEqOutputs> outs_;
+    EqSlot bt_default_;
+    std::map<std::string, EqSlot> owns_;
+    std::string headset_, headset_name_;
+    bool follow_ = false;
+    uint32_t target_ = 0;
     bool dirty_ = false, stuck_ = false;
     int64_t changed_ = 0;
     bool fitting_ = false;
     int64_t fit_id_ = 0;
-    int fit_slot_ = kEqUser;
+    int fit_slot_ = kEqHeadphones;
     std::string fit_name_, fit_key_;
     bool owed_ = false;
     EqReply reply_;
@@ -220,8 +250,8 @@ private:
     bool quit_ = false, fit_want_ = false, fit_done_ = false;
     std::string fit_text_;
     EqImport fit_got_;
-    ScanJob jobs_[kKinds];
-    ScanDone dones_[kKinds];
+    ScanJob jobs_[kEqOutputs][kKinds];
+    ScanDone dones_[kEqOutputs][kKinds];
     std::atomic<bool> cancel_{false};
 };
 
