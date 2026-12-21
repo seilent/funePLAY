@@ -3080,8 +3080,11 @@ void Core::on_event(const fa::EngineEvent& ev)
     }
     case fa::EngineEvent::Started: {
         uint32_t cur = q_.empty() ? 0 : q_.key(q_.current_row());
-        if (cur == ev.track && ev.fresh && ev.frame == 0 && !session_.stale_started())
-            starts_++;
+        if (cur == ev.track && !session_.stale_started()) {
+            if (ev.fresh && !refeed_start_)
+                starts_++;
+            refeed_start_ = false;
+        }
         if (!took)
             break;
         run_keys_.clear();
@@ -3257,6 +3260,7 @@ void Core::resume()
         refeed_ = false;
         moved_ = true;
         fed(true, [&]() {
+            refeed_start_ = true;
             session_.play_slot(q_.current_slot(), session_.position(), false, session_.position_rate());
         });
         return;
@@ -3269,6 +3273,7 @@ void Core::resume()
 void Core::fed(bool take, const std::function<void()>& call)
 {
     if (take) {
+        refeed_start_ = false;
         gate_.clear_fails();
         run_keys_.clear();
     }

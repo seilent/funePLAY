@@ -568,6 +568,7 @@ private:
     bool was_playing_ = false;
     bool route_dirty_ = false;
     bool refeed_ = false;
+    bool refeed_start_ = false;
     bool gone_ = false;
     bool no_output_ = false;
     uint32_t out_first_ = 0;
