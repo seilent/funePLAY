@@ -788,7 +788,8 @@ class ActSheet(
     kind: String = "",
     keys: List<String> = emptyList(),
     splits: List<Boolean> = emptyList(),
-) : SettingSheet(form, title, items, values, mixed, lead, readOnly, mixedRow, focus, mark, wrap, lift, confirm, edit, wrapLead = wrapLead, mixedTitle = mixedTitle, kind = kind, keys = keys, splits = splits)
+    rows: Boolean = form == MenuForm.Sheet,
+) : SettingSheet(form, title, items, values, mixed, lead, readOnly, mixedRow, focus, mark, wrap, lift, confirm, edit, wrapLead = wrapLead, mixedTitle = mixedTitle, kind = kind, keys = keys, splits = splits, rows = rows)
 
 fun withheldSheet(key: SettingKey, info: SettingsInfo): ActSheet? = when {
     key == SettingKey.LyricsStyle && !info.offered.mv -> {
@@ -973,9 +974,9 @@ fun photoSheet(name: String, source: String, credit: String, block: Boolean = fa
     val verbs = photoVerbs(block, wrong, pick, picked)
     val items = verbs.map { it.first }
     val acts = verbs.map { it.second }
-    if (source.isEmpty()) return ActSheet(MenuForm.Sheet, name, items, acts, mixedTitle = true, kind = SheetKind.Artist.word)
+    if (source.isEmpty()) return ActSheet(MenuForm.Sheet, name, items, acts, mixedTitle = true, kind = SheetKind.Artist.word, rows = false)
     val lead = if (credit.isEmpty()) source else "$source, $credit"
-    return ActSheet(MenuForm.Sheet, name, listOf(lead) + items, listOf(null) + acts, mixed = listOf(true) + items.map { false }, lead = 1, mixedTitle = true, kind = SheetKind.Artist.word)
+    return ActSheet(MenuForm.Sheet, name, listOf(lead) + items, listOf(null) + acts, mixed = listOf(true) + items.map { false }, lead = 1, mixedTitle = true, kind = SheetKind.Artist.word, rows = false)
 }
 
 fun sourceSheet(s: SettingsSource, at: Int, size: Int, withheld: Boolean = false): ActSheet {
@@ -1022,13 +1023,13 @@ fun blockedSheet(rows: List<SettingsBlock>): ActSheet {
 
 fun unblockSheet(b: SettingsBlock): ActSheet = ActSheet(MenuForm.Sheet, b.name, listOf(UNBLOCK), listOf(SettingsAct.Unblock(b)), kind = SheetKind.Artist.word)
 
-fun noPhotoSheet(title: String): ActSheet = ActSheet(MenuForm.Sheet, title, listOf(PICK_PHOTO), listOf(SettingsAct.PickImage), mixedTitle = true, kind = SheetKind.Artist.word)
+fun noPhotoSheet(title: String): ActSheet = ActSheet(MenuForm.Sheet, title, listOf(PICK_PHOTO), listOf(SettingsAct.PickImage), mixedTitle = true, kind = SheetKind.Artist.word, rows = false)
 
 fun artistsSheet(title: String, names: List<String>): ActSheet =
-    ActSheet(MenuForm.Sheet, title, names, names.indices.map { SettingsAct.PickArtist(it) }, mixed = names.map { true }, mixedTitle = true, kind = SheetKind.Artist.word)
+    ActSheet(MenuForm.Sheet, title, names, names.indices.map { SettingsAct.PickArtist(it) }, mixed = names.map { true }, mixedTitle = true, kind = SheetKind.Artist.word, rows = false)
 
 fun pickSheet(name: String, withheld: Boolean = false): ActSheet {
-    if (!withheld) return ActSheet(MenuForm.Sheet, name, listOf(PASTE_LINK, BROWSE, FROM_GALLERY), listOf(SettingsAct.PasteLink, SettingsAct.BrowseArt, SettingsAct.GalleryArt), kind = SheetKind.Artist.word)
+    if (!withheld) return ActSheet(MenuForm.Sheet, name, listOf(PASTE_LINK, BROWSE, FROM_GALLERY), listOf(SettingsAct.PasteLink, SettingsAct.BrowseArt, SettingsAct.GalleryArt), kind = SheetKind.Artist.word, rows = false)
     val items = listOf(PICK_HELD, PASTE_LINK, BROWSE, FROM_GALLERY)
     return ActSheet(
         MenuForm.Sheet,
@@ -1040,10 +1041,11 @@ fun pickSheet(name: String, withheld: Boolean = false): ActSheet {
         focus = items.lastIndex,
         wrapLead = true,
         kind = SheetKind.Artist.word,
+        rows = false,
     )
 }
 
-fun loadingSheet(name: String): ActSheet = ActSheet(MenuForm.Sheet, name, listOf(LOADING, CANCEL), listOf(null, SettingsAct.CancelPick), lead = 1, kind = SheetKind.Artist.word)
+fun loadingSheet(name: String): ActSheet = ActSheet(MenuForm.Sheet, name, listOf(LOADING, CANCEL), listOf(null, SettingsAct.CancelPick), lead = 1, kind = SheetKind.Artist.word, rows = false)
 
 fun pickedSheet(rows: List<SettingsPick>): ActSheet {
     if (rows.isEmpty()) return ActSheet(MenuForm.Sheet, PICKED, listOf(NO_PICKED), listOf(null), readOnly = true)
