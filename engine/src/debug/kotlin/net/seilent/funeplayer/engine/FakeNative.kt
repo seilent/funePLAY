@@ -55,7 +55,8 @@ class FakeNative(private val fake: Fake, private val scope: CoroutineScope, priv
 
     private val work = Channel<Work>(Channel.UNLIMITED)
     private val sent = HashMap<KClass<out Item>, Item>()
-    private val marks = HashMap<Boolean, Pair<Long, Long>>()
+    private val marks = HashMap<Int, Pair<Long, Long>>()
+    private val stages = listOf(fake.eq, fake.bluetoothEq, fake.correction, fake.bluetoothCorrection)
     private val photoState = MutableStateFlow(Item.PhotoState(true, 0))
     private val artistsState = MutableStateFlow(Item.ArtistsState(true))
     private var state: PlayerState? = null
@@ -101,6 +102,8 @@ class FakeNative(private val fake: Fake, private val scope: CoroutineScope, priv
         tick(fake.settings.outputs)
         tick(fake.eq.view)
         tick(fake.correction.view)
+        tick(fake.bluetoothEq.view)
+        tick(fake.bluetoothCorrection.view)
         tick(fake.scrobbling.view)
         tick(fake.lyrics.fetch)
         tick(fake.lyrics.revision)
@@ -160,7 +163,12 @@ class FakeNative(private val fake: Fake, private val scope: CoroutineScope, priv
         Item.PlaylistsRevision(fake.playlists.revision.value),
         Item.SoundState(fake.settings.sound.value),
         Item.OutputsState(fake.settings.outputs.value),
-        Item.EqState(fake.eq.view.value, fake.correction.view.value),
+        Item.EqState(
+            fake.eq.view.value.copy(playing = true),
+            fake.correction.view.value.copy(playing = true),
+            fake.bluetoothEq.view.value,
+            fake.bluetoothCorrection.view.value,
+        ),
         Item.ScrobbleState(fake.scrobbling.view.value),
         Item.LyricsState(fake.lyrics.fetch.value, fake.lyrics.revision.value, search = true),
         photoState.value,
@@ -288,17 +296,17 @@ class FakeNative(private val fake: Fake, private val scope: CoroutineScope, priv
             is Call.SignOut -> done { fake.scrobbling.signOut(c.service) }
             is Call.LyricsFetch -> done { fake.lyrics.setFetch(c.on) }
             is Call.SetDop -> done { fake.settings.setDop(c.on) }
-            is Call.EqOn -> eq(stage(c.correction).on(c.on))
-            is Call.EqPick -> eq(stage(c.correction).pick(c.key))
-            is Call.EqPreamp -> eq(stage(c.correction).preamp(c.preamp10))
-            is Call.EqFilterSet -> eq(stage(c.correction).filter(c.index, c.part, c.value))
-            is Call.EqAdd -> eq(stage(c.correction).add(c.filter))
-            is Call.EqRemove -> eq(stage(c.correction).remove())
-            is Call.EqSave -> eq(stage(c.correction).save())
-            is Call.EqReset -> eq(stage(c.correction).resetCustom())
+            is Call.EqOn -> eq(stage(c.correction, c.out).on(c.on))
+            is Call.EqPick -> eq(stage(c.correction, c.out).pick(c.key))
+            is Call.EqPreamp -> eq(stage(c.correction, c.out).preamp(c.preamp10))
+            is Call.EqFilterSet -> eq(stage(c.correction, c.out).filter(c.index, c.part, c.value))
+            is Call.EqAdd -> eq(stage(c.correction, c.out).add(c.filter))
+            is Call.EqRemove -> eq(stage(c.correction, c.out).remove())
+            is Call.EqSave -> eq(stage(c.correction, c.out).save())
+            is Call.EqReset -> eq(stage(c.correction, c.out).resetCustom())
             is Call.EqDelete -> eq(fake.eq.delete(c.key))
-            is Call.EqImport -> eq(stage(c.correction).import(c.name, c.text))
-            is Call.EqUpdate -> eq(stage(c.correction).update(c.name))
+            is Call.EqImport -> eq(stage(c.correction, c.out).import(c.name, c.text))
+            is Call.EqUpdate -> eq(stage(c.correction, c.out).update(c.name))
             is Call.EqExport -> eq(fake.eq.export(c.key))
             is Call.EqRename -> eq(fake.eq.rename(c.key, c.name))
             is Call.PlaylistRename -> Reply.Renamed(fake.playlists.rename(c.id, c.name))
@@ -312,7 +320,9 @@ class FakeNative(private val fake: Fake, private val scope: CoroutineScope, priv
             is Call.Request -> fake.player.request(c.tracks, c.index, c.shuffle)?.let { Reply.Requested(it.id, it.track) } ?: Reply.Done
             is Call.Commit -> Reply.Flag(fake.player.commit(c.id))
             is Call.Veto -> done { fake.player.veto(c.id) }
-            is Call.EqMark -> done { marks[c.correction] = c.mark to stage(c.correction).snapshot() }
+            is Call.EqMark -> done {
+                marks[slot(c.correction, c.out)] = c.mark to stage(c.correction, c.out).snapshot()
+            }
             is Call.EqRestore -> restore(c)
             is Call.Skip -> done { fake.player.skip(c.ms) }
             is Call.Speed -> done { fake.player.speed(c.pct) }
@@ -348,13 +358,19 @@ class FakeNative(private val fake: Fake, private val scope: CoroutineScope, priv
         return Reply.Done
     }
 
-    private fun stage(correction: Boolean): FakeEq = if (correction) fake.correction else fake.eq
+    private fun slot(correction: Boolean, out: Int): Int {
+        require(out in 0 until OUTPUTS) { "eq out $out" }
+        return if (correction) out + OUTPUTS else out
+    }
+
+    private fun stage(correction: Boolean, out: Int): FakeEq = stages[slot(correction, out)]
 
     private fun eq(r: EqResult): Reply = Reply.Eq(r.answer, r.name, r.log, r.text)
 
     private suspend fun restore(c: Call.EqRestore): Reply {
-        val m = marks[c.correction]?.takeIf { it.first == c.mark } ?: return eq(EqResult(EqAnswer.Refused))
-        return eq(stage(c.correction).restore(m.second))
+        val m = marks[slot(c.correction, c.out)]?.takeIf { it.first == c.mark }
+            ?: return eq(EqResult(EqAnswer.Refused))
+        return eq(stage(c.correction, c.out).restore(m.second))
     }
 
     private suspend fun pick(c: Call.LyricPick): Reply = when (c.hit.key) {
@@ -375,5 +391,6 @@ class FakeNative(private val fake: Fake, private val scope: CoroutineScope, priv
         const val NO_FETCH = "no fetched photos"
         const val UNSAVED_HIT = "hit19"
         const val OWN_HIT = "hit20"
+        const val OUTPUTS = 2
     }
 }

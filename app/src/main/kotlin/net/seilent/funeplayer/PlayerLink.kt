@@ -30,7 +30,11 @@ object PlayerLink {
             val quickplayOn = object : Quickplay by it.quickplay {
                 override val available: StateFlow<Boolean> = prefs.map { v -> Look.of(v).quickplay }.stateIn(CoroutineScope(Dispatchers.Default), SharingStarted.Eagerly, Look.of(prefs.value).quickplay)
             }
-            MusicSource(it.library, it.player, quickplayOn, it.favorites, it.playlists, it.lyrics, it.settings, it.eq, it.scrobbling, it.modes, correction = it.correction)
+            MusicSource(
+                it.library, it.player, quickplayOn, it.favorites, it.playlists, it.lyrics, it.settings, it.eq,
+                it.scrobbling, it.modes, correction = it.correction, bluetoothEq = it.bluetoothEq,
+                bluetoothCorrection = it.bluetoothCorrection,
+            )
         }
     }
 

@@ -45,6 +45,10 @@
             android:name=".UsbGranted"
             android:exported="false"
             android:process=":player" />
+        <receiver
+            android:name=".BluetoothGranted"
+            android:exported="false"
+            android:process=":player" />
         <provider
             android:name=".LibraryProvider"
             android:authorities="${applicationId}.library"

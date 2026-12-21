@@ -1,11 +1,13 @@
 package net.seilent.funeplayer.launcher.ui
 
+import android.Manifest
 import android.app.ActivityOptions
 import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.Rect
 import android.media.AudioManager
 import android.os.BatteryManager
@@ -159,6 +161,7 @@ import net.seilent.funeplayer.client.Deletes
 import net.seilent.funeplayer.client.LyricFetch
 import net.seilent.funeplayer.client.Photos
 import net.seilent.funeplayer.client.Scans
+import net.seilent.funeplayer.engine.BluetoothGranted
 import net.seilent.funeplayer.launcher.AppActs
 import net.seilent.funeplayer.launcher.AppEntry
 import net.seilent.funeplayer.launcher.AppHome
@@ -180,6 +183,7 @@ import net.seilent.funeplayer.settings.rememberUsbAsks
 import net.seilent.funeplayer.settings.writeEq
 import kotlinx.coroutines.flow.StateFlow
 import net.seilent.funekit.screens.eq.EqId
+import net.seilent.funekit.screens.eq.EqModel
 import net.seilent.funekit.screens.eq.EqPage
 import net.seilent.funekit.screens.eq.EqRowsPane
 import net.seilent.funekit.screens.eq.EqScreen
@@ -208,9 +212,12 @@ import net.seilent.funekit.screens.music.MusicSource
 import net.seilent.funekit.screens.music.PageId
 import net.seilent.funekit.screens.music.PageModels
 import net.seilent.funekit.screens.music.hub.HubGrid
+import net.seilent.funeplayer.ui.eq.BLUETOOTH
 import net.seilent.funeplayer.ui.eq.CORRECTION_HEADER
 import net.seilent.funeplayer.ui.eq.EQ_HEADER
 import net.seilent.funeplayer.ui.eq.EngineEq
+import net.seilent.funeplayer.ui.eq.EqOutput
+import net.seilent.funeplayer.ui.eq.HEADPHONES
 import net.seilent.funeplayer.ui.music.VolumeSource
 import net.seilent.funekit.screens.music.nowplaying.LyricsStyle
 import net.seilent.funekit.screens.music.nowplaying.NoSynced
@@ -266,6 +273,8 @@ private const val EQ_TYPE = "text/plain"
 private const val EXPORTED = "exported"
 private const val CARD_GONE = "card not available"
 private const val PARAMETRIC = " ParametricEQ.txt"
+private const val BT_ASK = "bt_ask"
+private const val BT_ASKED = "asked"
 private const val VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
 private const val STREAM_DEVICES_CHANGED = "android.media.STREAM_DEVICES_CHANGED_ACTION"
 private const val STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
@@ -831,14 +840,23 @@ internal fun LauncherPages(
     val toast = remember { Toast() }
     val eqView = remember(musicSource) { musicSource?.eq?.view ?: MutableStateFlow(EqView()) }.collectAsStateWithLifecycle()
     val correctionView = remember(musicSource) { musicSource?.correction?.view ?: MutableStateFlow(EqView()) }.collectAsStateWithLifecycle()
+    val btEqView = remember(musicSource) { musicSource?.bluetoothEq?.view ?: MutableStateFlow(EqView()) }
+        .collectAsStateWithLifecycle()
+    val btCorrectionView = remember(musicSource) {
+        musicSource?.bluetoothCorrection?.view ?: MutableStateFlow(EqView())
+    }.collectAsStateWithLifecycle()
+    val bluetooth = remember(context) { context.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH) }
+    val eqPivot: (EqView) -> String = { v -> if (bluetooth && v.playing) BLUETOOTH else HEADPHONES }
     val eqRun: (suspend () -> Unit) -> Unit = { b -> scope.launch(FailFast) { b() } }
     val eqRows = remember { HashMap<Boolean, EngineEq>() }
     var eqAsker by rememberSaveable { mutableStateOf(false) }
+    var eqSlot by rememberSaveable { mutableStateOf(HEADPHONES) }
     val eqPick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val e = eqRows[eqAsker]
+        val slot = eqSlot
         if (uri != null && e != null) eqRun {
             val (name, text) = withContext(Dispatchers.IO) { eqFile(context, uri, ::launcherLog) }
-            e.imported(name, text)
+            e.imported(slot, name, text)
         }
     }
     var eqExport by rememberSaveable { mutableStateOf<String?>(null) }
@@ -889,16 +907,26 @@ internal fun LauncherPages(
         }.also { iconActs[0] = it }
     }
     val eqPage = remember {
-        val rows = EngineEq(false, { musicSource?.eq }, eqView, eqRun, {
+        val outs = listOfNotNull(
+            EqOutput(HEADPHONES, { musicSource?.eq }, eqView),
+            EqOutput(BLUETOOTH, { musicSource?.bluetoothEq }, btEqView).takeIf { bluetooth },
+        )
+        val rows = EngineEq(false, outs, eqRun, { slot ->
             eqAsker = false
+            eqSlot = slot
             eqPick.launch(eqTypes)
         }, saveFile, { a, b -> toast.show(now(), a, b) }, ::launcherLog) { hosts[0]?.typed(it) != null }
         eqRows[false] = rows
         EqPage(EqId(EQ_HEADER), EqRowsPane(EQ_HEADER, rows))
     }
     val correctionPage = remember {
-        val rows = EngineEq(true, { musicSource?.correction }, correctionView, eqRun, {
+        val outs = listOfNotNull(
+            EqOutput(HEADPHONES, { musicSource?.correction }, correctionView),
+            EqOutput(BLUETOOTH, { musicSource?.bluetoothCorrection }, btCorrectionView).takeIf { bluetooth },
+        )
+        val rows = EngineEq(true, outs, eqRun, { slot ->
             eqAsker = true
+            eqSlot = slot
             eqPick.launch(eqTypes)
         }, saveFile, { a, b -> toast.show(now(), a, b) }, ::launcherLog) { hosts[0]?.typed(it) != null }
         eqRows[true] = rows
@@ -1186,8 +1214,10 @@ internal fun LauncherPages(
             made = madeUp(context)
         },
         onNoBrowser = { noBrowser = it },
-        onEq = { stack.push(Screen.Eq(stack.entry()), MoveKind.T3) },
-        onCorrection = { stack.push(Screen.Eq(stack.entry(), EqId(CORRECTION_HEADER)), MoveKind.T3) },
+        onEq = { stack.push(Screen.Eq(stack.entry(), pivot = eqPivot(btEqView.value)), MoveKind.T3) },
+        onCorrection = {
+            stack.push(Screen.Eq(stack.entry(), EqId(CORRECTION_HEADER), eqPivot(btCorrectionView.value)), MoveKind.T3)
+        },
         scans = scanSource,
         toast = { a, b -> toast.show(now(), a, b) },
         onRescan = { n, link ->
@@ -1298,6 +1328,21 @@ internal fun LauncherPages(
 
     val atHome = stack.top == null
     val rest = stack.phase == Phase.Rest
+    val btAsk = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        context.getSharedPreferences(BT_ASK, Context.MODE_PRIVATE).edit().putBoolean(BT_ASKED, true).apply()
+        if (granted) context.sendBroadcast(Intent(context, BluetoothGranted::class.java))
+    }
+    val btPivot = (stack.top as? Screen.Eq)?.takeIf { it.page == EqId(CORRECTION_HEADER) }
+        ?.let { models[it.entry] as? EqModel }?.let { it.names.getOrNull(it.pivot) == BLUETOOTH } == true
+    val btHeadset = rest && btPivot && btCorrectionView.value.defaultKey != null
+    LaunchedEffect(btHeadset) {
+        if (!btHeadset || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return@LaunchedEffect
+        val want = Manifest.permission.BLUETOOTH_CONNECT
+        val held = ContextCompat.checkSelfPermission(context, want) == PackageManager.PERMISSION_GRANTED
+        if (!held && !context.getSharedPreferences(BT_ASK, Context.MODE_PRIVATE).getBoolean(BT_ASKED, false)) {
+            btAsk.launch(want)
+        }
+    }
     LaunchedEffect(booksN, rest) {
         val n = booksN ?: 0
         if (n > 0) booksLast = n

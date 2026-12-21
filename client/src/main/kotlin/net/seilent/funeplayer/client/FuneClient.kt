@@ -177,6 +177,8 @@ class FuneClient(
     private val _outputs = MutableStateFlow(Outputs())
     private val _eq = MutableStateFlow(EqView())
     private val _correction = MutableStateFlow(EqView())
+    private val _bluetoothEq = MutableStateFlow(EqView())
+    private val _bluetoothCorrection = MutableStateFlow(EqView())
     private val _scrobble = MutableStateFlow(ScrobbleView())
     private val _fetch = MutableStateFlow(false)
     private val _lyrics = MutableStateFlow(0L)
@@ -213,8 +215,10 @@ class FuneClient(
     val favorites: Favorites = ClientFavorites()
     val playlists: Playlists = ClientPlaylists()
     val settings: Settings = ClientSettings()
-    val eq: Eq = ClientEq(false)
-    val correction: Eq = ClientEq(true)
+    val eq: Eq = ClientEq(false, 0)
+    val correction: Eq = ClientEq(true, 0)
+    val bluetoothEq: Eq = ClientEq(false, 1)
+    val bluetoothCorrection: Eq = ClientEq(true, 1)
     val lyrics: Lyrics = ClientLyrics()
     val scrobbling: Scrobbling = ClientScrobbling()
     val photos: Photos = ClientPhotos()
@@ -755,38 +759,45 @@ class FuneClient(
         override suspend fun setDop(on: Boolean) = done(Call.SetDop(on))
     }
 
-    private inner class ClientEq(private val correction: Boolean) : Eq {
-        override val view: StateFlow<EqView> = (if (correction) _correction else _eq).asStateFlow()
+    private inner class ClientEq(private val correction: Boolean, private val out: Int) : Eq {
+        override val view: StateFlow<EqView> = when {
+            out == 1 && correction -> _bluetoothCorrection
+            out == 1 -> _bluetoothEq
+            correction -> _correction
+            else -> _eq
+        }.asStateFlow()
 
-        override suspend fun on(on: Boolean): EqResult = eqResult(Call.EqOn(on, correction))
+        override suspend fun on(on: Boolean): EqResult = eqResult(Call.EqOn(on, correction, out))
 
-        override suspend fun pick(key: String): EqResult = eqResult(Call.EqPick(key, correction))
+        override suspend fun pick(key: String): EqResult = eqResult(Call.EqPick(key, correction, out))
 
-        override suspend fun preamp(preamp10: Int): EqResult = eqResult(Call.EqPreamp(preamp10, correction))
+        override suspend fun preamp(preamp10: Int): EqResult = eqResult(Call.EqPreamp(preamp10, correction, out))
 
-        override suspend fun filter(index: Int, part: EqPart, value: Int): EqResult = eqResult(Call.EqFilterSet(index, part, value, correction))
+        override suspend fun filter(index: Int, part: EqPart, value: Int): EqResult =
+            eqResult(Call.EqFilterSet(index, part, value, correction, out))
 
-        override suspend fun add(filter: EqFilter): EqResult = eqResult(Call.EqAdd(filter, correction))
+        override suspend fun add(filter: EqFilter): EqResult = eqResult(Call.EqAdd(filter, correction, out))
 
-        override suspend fun remove(): EqResult = eqResult(Call.EqRemove(correction))
+        override suspend fun remove(): EqResult = eqResult(Call.EqRemove(correction, out))
 
-        override suspend fun save(): EqResult = eqResult(Call.EqSave(correction))
+        override suspend fun save(): EqResult = eqResult(Call.EqSave(correction, out))
 
-        override suspend fun resetCustom(): EqResult = eqResult(Call.EqReset(correction))
+        override suspend fun resetCustom(): EqResult = eqResult(Call.EqReset(correction, out))
 
         override suspend fun delete(key: String): EqResult = eqResult(Call.EqDelete(key))
 
-        override suspend fun import(name: String, text: String): EqResult = eqResult(Call.EqImport(name, text, correction))
+        override suspend fun import(name: String, text: String): EqResult =
+            eqResult(Call.EqImport(name, text, correction, out))
 
-        override suspend fun update(name: String): EqResult = eqResult(Call.EqUpdate(name, correction))
+        override suspend fun update(name: String): EqResult = eqResult(Call.EqUpdate(name, correction, out))
 
         override suspend fun export(key: String): EqResult = eqResult(Call.EqExport(key))
 
         override suspend fun rename(key: String, name: String): EqResult = eqResult(Call.EqRename(key, name))
 
-        override fun snapshot(): Long = ids.incrementAndGet().let { post(it, Call.EqMark(it, correction)) }
+        override fun snapshot(): Long = ids.incrementAndGet().let { post(it, Call.EqMark(it, correction, out)) }
 
-        override suspend fun restore(snapshot: Long): EqResult = eqResult(Call.EqRestore(snapshot, correction))
+        override suspend fun restore(snapshot: Long): EqResult = eqResult(Call.EqRestore(snapshot, correction, out))
     }
 
     private inner class ClientModes : PlayModes {
@@ -1029,6 +1040,8 @@ class FuneClient(
                     is Item.EqState -> {
                         _eq.value = i.view
                         _correction.value = i.correction
+                        _bluetoothEq.value = i.bluetooth
+                        _bluetoothCorrection.value = i.bluetoothCorrection
                     }
                     is Item.ScrobbleState -> _scrobble.value = i.view
                     is Item.LyricsState -> {

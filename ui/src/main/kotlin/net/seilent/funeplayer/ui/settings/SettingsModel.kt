@@ -581,7 +581,14 @@ private fun sourceRows(info: SettingsInfo): List<SettingRow> = info.sources.zip(
     SettingRow(key.name, s.first, toggle(s.second), SettingKind.Choice, null, words, words, at = i, focus = i)
 }
 
-fun widthRow(sound: Sound): SettingRow = choice(SettingKey.Width, "stereo width", WIDTHS.map(::widthWord), WIDTHS.indexOf(sound.width), widthWord(sound.width), "widens or narrows stereo")
+fun widthRow(sound: Sound): SettingRow = choice(
+    SettingKey.Width,
+    "stereo width",
+    WIDTHS.map(::widthWord),
+    WIDTHS.indexOf(sound.width),
+    widthWord(sound.width),
+    "widens or narrows stereo on headphones",
+)
 
 fun sleepRow(info: SettingsInfo): SettingRow {
     val words = sleepSteps.map { offOr(it, MIN) }
@@ -611,8 +618,14 @@ fun settingRows(info: SettingsInfo): List<SettingPivot> {
         listOf(
             SettingRow(SettingKey.Correction.name, "correction eq", info.correction, sub = "headphone correction before EQ", tall = true),
             SettingRow(SettingKey.Eq.name, "eq", info.eq),
-            choice(SettingKey.Crossfeed, "crossfeed", CROSSFEEDS, sound.crossfeed, "blends left and right"),
-            choice(SettingKey.Tube, "tube", TUBES, sound.tube, "adds tube harmonics"),
+            choice(
+                SettingKey.Crossfeed,
+                "crossfeed",
+                CROSSFEEDS,
+                sound.crossfeed,
+                "blends left and right on headphones",
+            ),
+            choice(SettingKey.Tube, "tube", TUBES, sound.tube, "adds tube harmonics on headphones"),
             widthRow(sound),
             choice(SettingKey.ReplayGain, "replaygain", GAINS, sound.replayGain, "plays at the ReplayGain tag level"),
             crossfadeRow(sound),

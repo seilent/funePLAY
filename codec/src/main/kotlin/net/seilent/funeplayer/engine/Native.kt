@@ -54,6 +54,7 @@ interface Native {
     fun clearPreference() = Unit
     fun releaseDac() = Unit
     fun usbGranted(name: String) = Unit
+    fun bluetoothGranted() = Unit
     fun state(): PlayerState
     fun items(): List<Item>
     fun query(generation: Long, query: Query): Answer

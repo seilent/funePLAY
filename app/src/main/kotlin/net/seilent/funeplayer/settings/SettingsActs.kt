@@ -33,7 +33,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -51,6 +53,7 @@ import net.seilent.funeplayer.client.Photos
 import net.seilent.funeplayer.client.Scans
 import net.seilent.funekit.api.Busy
 import net.seilent.funekit.api.Disconnected
+import net.seilent.funekit.api.Eq
 import net.seilent.funekit.api.Expired
 import net.seilent.funekit.api.FailFast
 import net.seilent.funekit.api.Library
@@ -203,6 +206,9 @@ private val noArtists = MutableStateFlow(true)
 private val noArt = MutableStateFlow(ArtView())
 private val noUpdate = MutableStateFlow(UpdateView())
 
+private fun playingEq(headphones: Eq?, bluetooth: Eq?): Flow<EqView> =
+    combine(headphones?.view ?: noEq, bluetooth?.view ?: noEq) { h, b -> if (b.playing) b else h }
+
 @Composable
 private fun sleepLeft(player: Player?): Int {
     val at by remember(player) { player?.state?.map { it.sleepAtNanos }?.distinctUntilChanged() ?: noSleep }.collectAsStateWithLifecycle(null)
@@ -251,8 +257,11 @@ fun rememberSettingsInfo(
     val st = source?.settings
     val sound by (st?.sound ?: noSound).collectAsStateWithLifecycle()
     val outputs by (st?.outputs ?: noOutputs).collectAsStateWithLifecycle()
-    val eq by remember(source) { (source?.eq?.view ?: noEq).map(::eqValue).distinctUntilChanged() }.collectAsStateWithLifecycle(eqValue(EqView()))
-    val correction by remember(source) { (source?.correction?.view ?: noEq).map(::eqValue).distinctUntilChanged() }.collectAsStateWithLifecycle(eqValue(EqView()))
+    val eq by remember(source) { playingEq(source?.eq, source?.bluetoothEq).map(::eqValue).distinctUntilChanged() }
+        .collectAsStateWithLifecycle(eqValue(EqView()))
+    val correction by remember(source) {
+        playingEq(source?.correction, source?.bluetoothCorrection).map(::eqValue).distinctUntilChanged()
+    }.collectAsStateWithLifecycle(eqValue(EqView()))
     val view by remember(source) { (source?.scrobbling?.view ?: noView).map { shownScrobble(it) }.distinctUntilChanged() }.collectAsStateWithLifecycle(ScrobbleView())
     val lyrics by (source?.lyrics?.fetch ?: noFetch).collectAsStateWithLifecycle()
     val photo by (photos?.on ?: noFetch).collectAsStateWithLifecycle()

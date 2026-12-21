@@ -17,6 +17,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.util.Log
@@ -142,6 +143,10 @@ class JniNative(private val context: Context, leaseMs: Long, gates: OfferGates) 
 
     override fun usbGranted(name: String) {
         if (dac.granted(name)) JniCore.usbGranted(handle, name, true)
+    }
+
+    override fun bluetoothGranted() {
+        Handler(Looper.getMainLooper()).post { sinks() }
     }
 
     private fun sinks() {

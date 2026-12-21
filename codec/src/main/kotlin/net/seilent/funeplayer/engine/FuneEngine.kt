@@ -162,6 +162,8 @@ class FuneEngine(
 
     fun usbGranted(name: String) = native.usbGranted(name)
 
+    fun bluetoothGranted() = native.bluetoothGranted()
+
     fun query(generation: Long, query: Query): Answer {
         val n = when (query) {
             is Query.Rows -> local(query.listing, generation)

@@ -217,6 +217,8 @@ class Features(
 
     override fun usbGranted(name: String) = inner.usbGranted(name)
 
+    override fun bluetoothGranted() = inner.bluetoothGranted()
+
     override fun state(): PlayerState = inner.state()
 
     override fun items(): List<Item> =
