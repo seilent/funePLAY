@@ -115,6 +115,8 @@ public:
     uint32_t target() const { return target_; }
     bool following() const { return follow_; }
     const std::string& default_key() const { return bt_default().key; }
+    int fit_from() const { return fitting_ ? fit_from_ : -1; }
+    const std::string& fit_name() const { return fit_name_; }
 
     EqResult set_on(int s, bool on, int64_t now);
     EqResult pick(int s, const std::string& key, int64_t now);
@@ -239,7 +241,7 @@ private:
     int64_t changed_ = 0;
     bool fitting_ = false;
     int64_t fit_id_ = 0;
-    int fit_slot_ = kEqHeadphones;
+    int fit_slot_ = kEqHeadphones, fit_from_ = kEqHeadphones;
     std::string fit_name_, fit_key_;
     bool owed_ = false;
     EqReply reply_;

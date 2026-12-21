@@ -826,6 +826,7 @@ bool EqStore::import(int64_t id, int s, const std::string& name, const std::stri
     fitting_ = true;
     fit_id_ = id;
     fit_slot_ = s;
+    fit_from_ = s;
     fit_name_ = cut(name, " GraphicEQ");
     fit_key_ = key(s);
     {

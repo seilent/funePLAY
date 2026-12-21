@@ -46,6 +46,7 @@ private const val CUSTOM_SAVED = "custom saved"
 private const val NOT_SAVED = "preset not saved"
 private const val NOT_RESET = "custom not reset"
 private const val IMPORTED = "imported"
+private const val IMPORTING = "importing"
 private const val IMPORT_FAILED = "import failed"
 private const val TOO_MANY = "too many presets"
 private const val NAME_TAKEN = "name taken"
@@ -124,7 +125,7 @@ class EngineEq(
             rows += EqRow(EqKind.RenamePreset)
             rows += EqRow(EqKind.ExportPreset)
         }
-        rows += EqRow(EqKind.Import)
+        rows += EqRow(EqKind.Import, if (v.importing == null) "" else IMPORTING)
         if (c != null) {
             rows += EqRow(EqKind.Preamp)
             rows += c.filters.indices.map { EqRow(EqKind.Band, band = it) }

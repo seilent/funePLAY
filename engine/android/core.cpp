@@ -489,6 +489,8 @@ w::EqView eq_view(const EqStore& s, int slot, int out)
     std::string origin = s.origin(slot);
     if (!origin.empty())
         v.origin = origin;
+    if (s.fit_from() == slot)
+        v.importing = s.fit_name();
     v.playing = slot % kEqOutputs == out;
     if (slot == kEqBtCorrection && !s.headset().empty()) {
         if (!s.headset_name().empty())
