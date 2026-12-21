@@ -20,6 +20,7 @@
 #include "../funeos/player/lib/playlog.h"
 #include "cardart.h"
 #include "ghost_fs.h"
+#include "listwriter.h"
 #include "remover.h"
 #include "wire.h"
 
@@ -222,6 +223,12 @@ struct TreeEdit {
     fd::ListDoc d;
     bool gone = false;
     int64_t rev = 0;
+    CardBase base, pend;
+    bool dirty = false;
+    bool left = false;
+    bool bare = false;
+    bool fetch = false;
+    std::string from;
 };
 
 uint64_t tree_list_id(const std::string& source);
@@ -249,6 +256,7 @@ struct ShelfConfig {
     std::string tree;
     const fd::TreeFs* fs = nullptr;
     const Remover* remover = nullptr;
+    const CardFs* card = nullptr;
     int64_t lease_ms = 60000;
     std::function<int64_t()> clock;
     std::function<int(const std::string&)> open;
@@ -358,7 +366,7 @@ public:
     void log_tick(int64_t now_ms);
     void flush_same();
     std::vector<std::string> list_tick();
-    bool list_waiting() const { return !list_waits_.empty() || !list_failed_.empty(); }
+    bool list_waiting() const { return !list_waits_.empty() || !list_failed_.empty() || !writing_.empty(); }
     void plays(int64_t log, int64_t after, w::Plays& out) const;
 
     ListingTracks listing_tracks(uint32_t gen, const w::Listing& l, std::vector<uint32_t>& out,
@@ -439,6 +447,12 @@ private:
     bool read_edit(const std::string& path, TreeEdit& e) const;
     static bool read_names(const std::string& path, std::map<std::string, ListName>& out);
     void save_edit(const TreeEdit& e);
+    void drop_edit(const std::string& key);
+    void unbare();
+    void card_put(TreeEdit& e);
+    void card_job(CardJob j);
+    std::vector<std::string> shown_folds() const;
+    bool card_tick(std::vector<std::string>& not_renamed);
     void drop_edits(const std::string& prefix);
     std::string edit_path(const std::string& source) const;
     void publish(std::shared_ptr<View> v);
@@ -517,6 +531,8 @@ private:
     std::vector<w::Root> shown_roots_;
     std::shared_ptr<const fd::PlaylistSet> lists_;
     std::map<std::string, TreeEdit> edits_;
+    std::unique_ptr<ListWriter> writer_;
+    std::set<std::string> writing_;
     std::vector<ListWait> list_waits_;
     std::set<std::string> list_failed_;
     std::map<int64_t, RenameWait> renames_;

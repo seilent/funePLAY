@@ -408,6 +408,7 @@ ShelfConfig shelf_config(const CoreConfig& c)
     s.tree = c.tree;
     s.fs = c.fs;
     s.remover = c.remover;
+    s.card = c.card;
     s.lease_ms = c.lease_ms;
     s.clock = c.clock;
     CoreHost* host = c.host;

@@ -1660,7 +1660,12 @@ bool Shelf::start(fd::Persist* persist)
         }
     }
     load();
+    if (c_.card)
+        writer_ = std::make_unique<ListWriter>(c_.fs ? *c_.fs : static_cast<const fd::TreeFs&>(posix_), *c_.card,
+                                               remover(), c_.tree);
     load_edits();
+    for (auto& e : edits_)
+        card_put(e.second);
     refresh_names();
     {
         std::lock_guard<std::mutex> l(log_mu_);
@@ -1790,6 +1795,8 @@ void Shelf::stop()
     if (!started_)
         return;
     started_ = false;
+    if (writer_)
+        writer_->stop();
     lib_.stop();
     flush_same();
     crashrec::scan_clear();
@@ -2679,6 +2686,17 @@ void Shelf::ejected()
     lib_held_ = true;
     refresh_names();
     card_moved();
+    unbare();
+}
+
+void Shelf::unbare()
+{
+    for (auto& e : edits_)
+        if (e.second.bare && e.second.dirty && !writing_.count(e.first)) {
+            e.second.bare = false;
+            e.second.dirty = false;
+            save_edit(e.second);
+        }
 }
 
 void Shelf::mounted()
@@ -2686,6 +2704,8 @@ void Shelf::mounted()
     refresh_names(true);
     lib_.rescan(true);
     card_moved();
+    for (auto& e : edits_)
+        card_put(e.second);
 }
 
 void Shelf::card_moved()
@@ -2729,19 +2749,29 @@ TreeEdit* Shelf::tree_edit(const View& v, const std::string& source, bool& unrea
         merge_trees(v);
     std::string key = fd::m3u_fold(source);
     auto it = edits_.find(key);
-    if (it != edits_.end())
-        return it->second.gone ? nullptr : &it->second;
+    if (it != edits_.end()) {
+        unread = it->second.fetch;
+        if (unread)
+            card_put(it->second);
+        return it->second.gone || it->second.fetch ? nullptr : &it->second;
+    }
     const fd::TreeFs* fs = c_.fs ? c_.fs : &posix_;
     std::string path = c_.tree + "/" + source;
     std::vector<uint8_t> raw;
-    fd::TreeRes r = fs->read(path, raw, kListCap);
-    if (r.cls == fd::TreeErr::Gone)
-        r = fs->read(path + ".tmp", raw, kListCap);
-    if (r.cls != fd::TreeErr::Ok || raw.size() > kListCap) {
+    TreeEdit e;
+    bool read = false;
+    if (c_.card) {
+        read = card_read(*fs, *c_.card, path, raw, e.base) == 0;
+    } else {
+        fd::TreeRes r = fs->read(path, raw, kListCap);
+        if (r.cls == fd::TreeErr::Gone)
+            r = fs->read(path + ".tmp", raw, kListCap);
+        read = r.cls == fd::TreeErr::Ok && raw.size() <= kListCap;
+    }
+    if (!read) {
         unread = true;
         return nullptr;
     }
-    TreeEdit e;
     edit_init(e.d, source);
     e.d.doc = fd::m3u_parse(raw, e.d.dir, c_.tree);
     e.d.resolve(edit_snap_.get(), c_.dir + "/" + kLibDir, not_read_);
@@ -2755,8 +2785,252 @@ void Shelf::tree_edited(TreeEdit& e, const View& v)
         e.rev = ++live_.lists_rev;
         save_lists();
     }
+    e.dirty = true;
     save_edit(e);
+    card_put(e);
     merge_trees(v);
+}
+
+std::vector<std::string> Shelf::shown_folds() const
+{
+    std::vector<std::string> out;
+    std::lock_guard<std::mutex> l(mu_);
+    for (const UserList& u : live_.lists)
+        out.push_back(fd::m3u_fold(u.name));
+    if (live_.trees)
+        for (const fd::Playlist& p : live_.trees->lists)
+            out.push_back(fd::m3u_fold(shown_name(live_, p)));
+    return out;
+}
+
+void Shelf::card_job(CardJob j)
+{
+    writing_.insert(fd::m3u_fold(j.source));
+    if (!j.to.empty())
+        writing_.insert(fd::m3u_fold(j.to));
+    writer_->post(std::move(j));
+}
+
+void Shelf::card_put(TreeEdit& e)
+{
+    std::string key = fd::m3u_fold(e.d.list.source);
+    if (!writer_ || writing_.count(key))
+        return;
+    CardJob j;
+    if (!e.from.empty()) {
+        if (writing_.count(fd::m3u_fold(e.from)))
+            return;
+        j.op = CardOp::Move;
+        j.source = e.from;
+        j.to = e.d.list.source;
+        j.stem = file_name(e.from);
+        j.base = e.base;
+        writer_->reserve(j.to, true);
+        writer_->reserve(j.source, true);
+        card_job(std::move(j));
+        return;
+    }
+    if (!e.dirty || (e.gone && !e.base.known() && !e.bare))
+        return;
+    j.op = e.gone ? CardOp::Drop : CardOp::Put;
+    j.source = e.d.list.source;
+    j.base = e.base;
+    j.pend = e.pend;
+    j.bare = e.bare;
+    if (!e.gone) {
+        j.bytes = fd::m3u_bytes(e.d.doc);
+        j.stem = file_name(j.source);
+        j.used = shown_folds();
+        for (const auto& t : edits_)
+            if (t.second.gone)
+                j.used.push_back(fd::m3u_fold(file_name(t.second.d.list.source)));
+    }
+    card_job(std::move(j));
+}
+
+void Shelf::drop_edit(const std::string& key)
+{
+    auto it = edits_.find(key);
+    if (it == edits_.end())
+        return;
+    std::string path = edit_path(it->second.d.list.source);
+    if (persist_)
+        persist_->remove(path, c_.dir + "/" + kTreesDir);
+    else
+        unlink(path.c_str());
+    edits_.erase(it);
+}
+
+bool Shelf::card_tick(std::vector<std::string>& not_renamed)
+{
+    bool trees = false;
+    CardJob j;
+    while (writer_ && writer_->take(j)) {
+        std::string fk = fd::m3u_fold(j.source), tk = fd::m3u_fold(j.to);
+        writing_.erase(fk);
+        if (!j.to.empty())
+            writing_.erase(tk);
+        if (j.op == CardOp::Move) {
+            trees = true;
+            auto t = edits_.find(tk);
+            bool ours = t != edits_.end() && fd::m3u_fold(t->second.from) == fk;
+            if (j.err == ETIMEDOUT && ours)
+                continue;
+            writer_->reserve(j.to, false);
+            writer_->reserve(j.source, false);
+            if (!j.err) {
+                if (ours && t->second.fetch && j.bytes.empty() && t->second.gone) {
+                    TreeEdit& m = t->second;
+                    m.from.clear();
+                    m.fetch = false;
+                    m.bare = true;
+                    m.dirty = true;
+                    save_edit(m);
+                    card_put(m);
+                } else if (ours && t->second.fetch && j.bytes.empty()) {
+                    drop_edit(tk);
+                } else if (ours) {
+                    TreeEdit& m = t->second;
+                    m.from.clear();
+                    if (m.fetch) {
+                        m.fetch = false;
+                        m.d.doc = fd::m3u_parse(j.bytes, m.d.dir, c_.tree);
+                        m.d.resolve(edit_snap_.get(), c_.dir + "/" + kLibDir, not_read_);
+                        m.base = j.now;
+                    } else if (m.base.known() && m.base.size == j.now.size && m.base.hash == j.now.hash) {
+                        m.base = j.now;
+                    }
+                    save_edit(m);
+                    card_put(m);
+                }
+                auto f = fk == tk ? edits_.end() : edits_.find(fk);
+                if (f != edits_.end() && f->second.gone) {
+                    f->second.left = true;
+                    save_edit(f->second);
+                }
+                continue;
+            }
+            not_renamed.push_back(j.stem);
+            if (ours && t->second.fetch) {
+                bool gone = t->second.gone;
+                drop_edit(tk);
+                if (fk != tk)
+                    drop_edit(fk);
+                if (gone) {
+                    TreeEdit tomb;
+                    edit_init(tomb.d, j.source);
+                    tomb.gone = true;
+                    tomb.bare = true;
+                    tomb.dirty = true;
+                    TreeEdit& b = edits_[fk] = std::move(tomb);
+                    save_edit(b);
+                    card_put(b);
+                }
+                std::lock_guard<std::mutex> l(mu_);
+                shared_.reset();
+                ++live_.lists_rev;
+                if (j.stem != file_name(j.source)) {
+                    live_.list_names[fk] = {j.source, j.stem};
+                    save_names();
+                }
+                continue;
+            }
+            if (!ours) {
+                auto f = fk == tk ? edits_.end() : edits_.find(fk);
+                if (f != edits_.end() && f->second.gone && !f->second.left && !f->second.base.known())
+                    drop_edit(fk);
+                continue;
+            }
+            TreeEdit back = t->second;
+            if (fk != tk)
+                drop_edit(tk);
+            back.from.clear();
+            back.d.list.source = j.source;
+            back.d.list.name = file_name(j.source);
+            {
+                std::lock_guard<std::mutex> l(mu_);
+                shared_.reset();
+                back.rev = ++live_.lists_rev;
+                if (j.stem != file_name(j.source)) {
+                    live_.list_names[fk] = {j.source, j.stem};
+                    save_names();
+                }
+            }
+            TreeEdit& b = edits_[fk] = std::move(back);
+            save_edit(b);
+            card_put(b);
+            continue;
+        }
+        auto it = edits_.find(fk);
+        if (it == edits_.end())
+            continue;
+        TreeEdit& e = it->second;
+        if (j.err) {
+            if (j.op == CardOp::Put) {
+                e.pend = card_of(j.bytes);
+                save_edit(e);
+            } else if (e.bare) {
+                e.base = j.now;
+                e.bare = false;
+                e.dirty = j.now.known();
+                save_edit(e);
+            }
+            continue;
+        }
+        if (j.op == CardOp::Drop) {
+            e.dirty = false;
+            e.left = !j.kept;
+            save_edit(e);
+            continue;
+        }
+        bool same = !e.gone && fd::m3u_bytes(e.d.doc) == j.bytes;
+        if (!j.kept) {
+            e.base = j.now;
+            e.pend = CardBase{};
+            e.dirty = !same;
+            save_edit(e);
+            card_put(e);
+            continue;
+        }
+        std::string wk = fd::m3u_fold(j.wrote);
+        auto held = edits_.find(wk);
+        bool moving = std::any_of(edits_.begin(), edits_.end(),
+                                  [&wk](const auto& x) { return fd::m3u_fold(x.second.from) == wk; });
+        if (held != edits_.end() && (!held->second.gone || moving)) {
+            if (!e.gone && same)
+                drop_edit(fk);
+            else
+                card_put(e);
+            trees = true;
+            continue;
+        }
+        if (held != edits_.end())
+            drop_edit(wk);
+        TreeEdit n;
+        n.d = e.d;
+        n.d.list.source = j.wrote;
+        n.d.list.name = file_name(j.wrote);
+        n.base = j.now;
+        {
+            std::lock_guard<std::mutex> l(mu_);
+            shared_.reset();
+            n.rev = ++live_.lists_rev;
+        }
+        if (e.gone) {
+            n.gone = true;
+            n.dirty = true;
+            e.dirty = false;
+            save_edit(e);
+        } else {
+            n.dirty = !same;
+            drop_edit(fk);
+        }
+        TreeEdit& m = edits_[fd::m3u_fold(j.wrote)] = std::move(n);
+        save_edit(m);
+        card_put(m);
+        trees = true;
+    }
+    return trees;
 }
 
 void Shelf::merge_trees(const View& v)
@@ -2769,6 +3043,17 @@ void Shelf::merge_trees(const View& v)
     }
     auto out = std::make_shared<fd::PlaylistSet>();
     const fd::PlaylistSet* scanned = v.lists();
+    for (auto it = edits_.begin(); it != edits_.end();) {
+        const std::string& k = it->first;
+        bool listed = scanned && std::any_of(scanned->lists.begin(), scanned->lists.end(),
+                                             [&k](const fd::Playlist& p) { return fd::m3u_fold(p.source) == k; });
+        if (!it->second.gone || !it->second.left || listed || writing_.count(k)) {
+            ++it;
+            continue;
+        }
+        std::string gone = (it++)->first;
+        drop_edit(gone);
+    }
     out->stamp = scanned ? scanned->stamp : v.snap().head().paths_stamp;
     if (scanned)
         for (const fd::Playlist& p : scanned->lists)
@@ -2812,6 +3097,16 @@ void Shelf::save_edit(const TreeEdit& e)
     o.flag(e.gone);
     o.i64(e.rev);
     o.str(std::string(bytes.begin(), bytes.end()));
+    o.flag(e.dirty);
+    o.flag(e.left);
+    o.i64(e.base.size);
+    o.i64(e.base.mtime);
+    o.i64(int64_t(e.base.hash));
+    o.str(e.from);
+    o.i64(e.pend.size);
+    o.i64(int64_t(e.pend.hash));
+    o.flag(e.bare);
+    o.flag(e.fetch);
     if (uint64_t seq = write_store(persist_, edit_path(e.d.list.source), seal_store(o)))
         list_waits_.push_back({fd::m3u_fold(e.d.list.source), seq});
 }
@@ -2836,6 +3131,7 @@ void Shelf::load_edits()
         edits_[fd::m3u_fold(e.d.list.source)] = std::move(e);
     }
     std::lock_guard<std::mutex> l(mu_);
+    unbare();
     live_.lists_rev = std::max(live_.lists_rev, top);
     size_t had = live_.list_names.size();
     for (const auto& e : edits_)
@@ -2872,11 +3168,33 @@ bool Shelf::read_edit(const std::string& path, TreeEdit& e) const
     bool gone = in.flag();
     int64_t rev = in.i64();
     std::string text = in.str();
+    bool dirty = !gone, left = false, bare = false, fetch = false;
+    CardBase base, pend;
+    std::string from;
+    if (!in.done()) {
+        dirty = in.flag();
+        left = in.flag();
+        base.size = in.i64();
+        base.mtime = in.i64();
+        base.hash = uint64_t(in.i64());
+        from = in.str();
+        pend.size = in.i64();
+        pend.hash = uint64_t(in.i64());
+        bare = in.flag();
+        fetch = in.flag();
+    }
     if (!in.done() || source.empty() || edit_path(source) != path)
         return false;
     edit_init(e.d, source);
     e.gone = gone;
     e.rev = rev;
+    e.dirty = dirty;
+    e.left = left;
+    e.base = base;
+    e.pend = pend;
+    e.from = from;
+    e.bare = bare;
+    e.fetch = fetch;
     if (!gone)
         e.d.doc = fd::m3u_parse(std::vector<uint8_t>(text.begin(), text.end()), e.d.dir, c_.tree);
     return true;
@@ -3239,9 +3557,13 @@ w::Reply Shelf::delete_list(int64_t id, bool* gone)
         return w::Reply::done();
     if (!tree_writable(t.source))
         return w::Reply::failed(w::Fault::Refused, "");
-    TreeEdit& e = edits_[fd::m3u_fold(t.source)];
-    if (e.d.list.source.empty())
+    std::string key = fd::m3u_fold(t.source);
+    bool had = edits_.count(key) != 0;
+    TreeEdit& e = edits_[key];
+    if (!had) {
         edit_init(e.d, t.source);
+        e.bare = true;
+    }
     e.gone = true;
     e.d.doc = fd::M3u{};
     e.d.index();
@@ -3254,6 +3576,8 @@ w::Reply Shelf::delete_list(int64_t id, bool* gone)
 w::Reply Shelf::rename_list(int64_t id, const std::string& name)
 {
     std::shared_ptr<const View> v = current();
+    std::string from, shown;
+    std::vector<uint32_t> tracks;
     {
         std::lock_guard<std::mutex> l(mu_);
         auto u = std::find_if(live_.lists.begin(), live_.lists.end(), [&](const UserList& x) { return x.id == id; });
@@ -3285,21 +3609,75 @@ w::Reply Shelf::rename_list(int64_t id, const std::string& name)
         std::string source = tree ? tree->source : fd::dir_of(fd::kFavoritesFile) + "/" + me->name + ".m3u8";
         if (favorites_name(source, name))
             return w::Reply::renamed(w::Renamed::NameTaken);
-        shared_.reset();
-        live_.lists_rev++;
         if (me) {
+            shared_.reset();
+            live_.lists_rev++;
             u->name = name;
             u->rev = live_.lists_rev;
             renames_[id] = {kListsFile, save_lists(), name, false};
             return w::Reply::renamed(w::Renamed::Done);
         }
-        if (name == file_name(source))
-            live_.list_names.erase(fd::m3u_fold(source));
-        else
-            live_.list_names[fd::m3u_fold(source)] = {source, name};
-        save_lists();
-        renames_[id] = {kNamesFile, save_names(), name, false};
+        from = source;
+        shown = shown_name(live_, *tree);
+        tracks = tree->tracks;
     }
+    std::string fk = fd::m3u_fold(from);
+    if (!writer_)
+        return w::Reply::failed(w::Fault::Refused, "");
+    if (writing_.count(fk))
+        return w::Reply::failed(w::Fault::Busy, "");
+    if (edit_snap_ != v->snap_ptr())
+        merge_trees(*v);
+    auto at = edits_.find(fk);
+    if (at != edits_.end() && at->second.gone)
+        return w::Reply::renamed(w::Renamed::Gone);
+    if (at != edits_.end() && !at->second.from.empty()) {
+        card_put(at->second);
+        return w::Reply::failed(w::Fault::Busy, "");
+    }
+    std::string base = fd::base_of(from);
+    std::string to = from.substr(0, from.size() - base.size()) + name + base.substr(base.rfind('.'));
+    std::string tk = fd::m3u_fold(to);
+    if (tk != fk && (edits_.count(tk) || writing_.count(tk)))
+        return w::Reply::renamed(w::Renamed::NameTaken);
+    writer_->reserve(to, true);
+    writer_->reserve(from, true);
+    TreeEdit moved;
+    if (at != edits_.end()) {
+        moved = at->second;
+    } else {
+        edit_init(moved.d, from);
+        moved.d.list.tracks = tracks;
+        moved.fetch = true;
+    }
+    moved.d.list.source = to;
+    moved.d.list.name = name;
+    moved.from = from;
+    {
+        std::lock_guard<std::mutex> l(mu_);
+        shared_.reset();
+        moved.rev = ++live_.lists_rev;
+        live_.list_names.erase(fk);
+        save_lists();
+        save_names();
+    }
+    renames_.erase(id);
+    CardJob j;
+    j.op = CardOp::Move;
+    j.source = from;
+    j.to = to;
+    j.stem = shown;
+    j.base = moved.base;
+    int64_t rev = moved.rev;
+    save_edit(edits_[tk] = std::move(moved));
+    if (fk != tk) {
+        TreeEdit tomb;
+        edit_init(tomb.d, from);
+        tomb.gone = true;
+        tomb.rev = rev;
+        save_edit(edits_[fk] = std::move(tomb));
+    }
+    card_job(std::move(j));
     merge_trees(*v);
     return w::Reply::renamed(w::Renamed::Done);
 }
@@ -3345,6 +3723,8 @@ void Shelf::flush_same()
 std::vector<std::string> Shelf::list_tick()
 {
     std::vector<std::string> out;
+    if (card_tick(out))
+        merge_trees(*current());
     if (!persist_ || !list_waiting())
         return out;
     uint64_t low = persist_->done_below();

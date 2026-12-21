@@ -302,6 +302,23 @@ class JniNative(context: Context, leaseMs: Long, gates: OfferGates) : Native, Ou
 
         override fun safDelete(root: Int, id: String): Int = tree.delete(root, id).ordinal
 
+        override fun safCreate(root: Int, parent: String, name: String, dir: Boolean): ByteArray =
+            made(tree.create(root, parent, name, dir))
+
+        override fun safWrite(root: Int, id: String): Int {
+            val f = tree.open(root, id, "wt")
+            val fd = f.fd
+            if (f.err != SafErr.Ok || fd == null) return -1 - f.err.ordinal
+            return fd.detachFd()
+        }
+
+        override fun safRename(root: Int, id: String, name: String): ByteArray = made(tree.rename(root, id, name))
+
+        private fun made(m: SafMade): ByteArray = CoreCodec.encode {
+            int(m.err.ordinal)
+            text(m.id)
+        }
+
         override fun safRelease() = tree.release()
 
         override fun scale(fd: Int, offset: Long, length: Long, side: Int): ByteArray? =
@@ -403,6 +420,7 @@ class JniNative(context: Context, leaseMs: Long, gates: OfferGates) : Native, Ou
                 text(d.mime)
                 long(d.size)
                 long(d.modifiedMs)
+                int(d.flags)
             }
         }
     }
@@ -459,6 +477,12 @@ interface JniHost {
     fun safAccess(root: Int): Int
 
     fun safDelete(root: Int, id: String): Int
+
+    fun safCreate(root: Int, parent: String, name: String, dir: Boolean): ByteArray
+
+    fun safWrite(root: Int, id: String): Int
+
+    fun safRename(root: Int, id: String, name: String): ByteArray
 
     fun safRelease()
 

@@ -121,7 +121,7 @@ std::string text_in(JNIEnv* env, jstring s)
 
 fp::SafErr saf_err(int32_t v)
 {
-    return v >= 0 && v <= int32_t(fp::SafErr::Timeout) ? fp::SafErr(v) : fp::SafErr::Io;
+    return v >= 0 && v <= int32_t(fp::SafErr::Taken) ? fp::SafErr(v) : fp::SafErr::Io;
 }
 
 class Upcalls {
@@ -145,6 +145,9 @@ public:
                   get(saf_children_, "safChildren", "(ILjava/lang/String;)[B") &&
                   get(saf_open_, "safOpen", "(ILjava/lang/String;)I") && get(saf_access_, "safAccess", "(I)I") &&
                   get(saf_delete_, "safDelete", "(ILjava/lang/String;)I") && get(saf_release_, "safRelease", "()V") &&
+                  get(saf_create_, "safCreate", "(ILjava/lang/String;Ljava/lang/String;Z)[B") &&
+                  get(saf_write_, "safWrite", "(ILjava/lang/String;)I") &&
+                  get(saf_rename_, "safRename", "(ILjava/lang/String;Ljava/lang/String;)[B") &&
                   get(scale_, "scale", "(IJJI)[B") &&
                   get(photo_card_, "photoCard", "(IJJIIIIZ)[B") &&
                   get(photo_fetched_, "photoFetched", "(Ljava/lang/String;II)[B") &&
@@ -340,6 +343,51 @@ public:
         jint r = env->CallIntMethod(host_, saf_delete_, jint(root), s);
         env->DeleteLocalRef(s);
         return cleared(env) ? fp::SafErr::Io : saf_err(r);
+    }
+
+    fp::SafErr saf_made(bool rename, uint32_t root, const std::string& id, const std::string& name, bool dir,
+                        std::string& out)
+    {
+        out.clear();
+        JNIEnv* env = enter();
+        if (!env)
+            return fp::SafErr::Io;
+        jstring s = env->NewStringUTF(id.c_str());
+        jstring n = s ? env->NewStringUTF(name.c_str()) : nullptr;
+        if (!s || !n) {
+            env->ExceptionClear();
+            if (s)
+                env->DeleteLocalRef(s);
+            return fp::SafErr::Io;
+        }
+        auto a = static_cast<jbyteArray>(rename ? env->CallObjectMethod(host_, saf_rename_, jint(root), s, n)
+                                                : env->CallObjectMethod(host_, saf_create_, jint(root), s, n,
+                                                                        jboolean(dir)));
+        env->DeleteLocalRef(n);
+        env->DeleteLocalRef(s);
+        if (cleared(env))
+            return fp::SafErr::Io;
+        std::vector<uint8_t> b = bytes_in(env, a);
+        env->DeleteLocalRef(a);
+        fp::w::Reader in(b.data(), b.size());
+        fp::SafErr e = saf_err(in.i32());
+        out = in.str();
+        return in.ok() ? e : fp::SafErr::Io;
+    }
+
+    int saf_write(uint32_t root, const std::string& id)
+    {
+        JNIEnv* env = enter();
+        if (!env)
+            return -1 - int(fp::SafErr::Io);
+        jstring s = env->NewStringUTF(id.c_str());
+        if (!s) {
+            env->ExceptionClear();
+            return -1 - int(fp::SafErr::Io);
+        }
+        jint r = env->CallIntMethod(host_, saf_write_, jint(root), s);
+        env->DeleteLocalRef(s);
+        return cleared(env) ? -1 - int(fp::SafErr::Io) : r;
     }
 
     void saf_release()
@@ -594,6 +642,7 @@ private:
     jmethodID saf_roots_ = nullptr;
     jmethodID saf_state_ = nullptr, saf_doc_ = nullptr, saf_children_ = nullptr, saf_open_ = nullptr;
     jmethodID saf_access_ = nullptr, saf_delete_ = nullptr, saf_release_ = nullptr;
+    jmethodID saf_create_ = nullptr, saf_write_ = nullptr, saf_rename_ = nullptr;
     jmethodID scale_ = nullptr, photo_card_ = nullptr, photo_fetched_ = nullptr;
     jmethodID usb_probe_ = nullptr, usb_hold_ = nullptr, usb_release_ = nullptr, usb_closed_ = nullptr;
     jmethodID usb_reattach_ = nullptr, usb_leaked_ = nullptr;
@@ -672,6 +721,27 @@ public:
 
     fp::SafErr remove(uint32_t root, const std::string& id) const override { return up_.saf_delete(root, id); }
 
+    fp::SafErr create(uint32_t root, const std::string& parent, const std::string& name, bool dir,
+                      std::string& id) const override
+    {
+        return up_.saf_made(false, root, parent, name, dir, id);
+    }
+
+    fp::SafErr open_write(uint32_t root, const std::string& id, int& fd) const override
+    {
+        int r = up_.saf_write(root, id);
+        fd = r >= 0 ? r : -1;
+        if (r >= 0)
+            return fp::SafErr::Ok;
+        fp::SafErr e = saf_err(-1 - r);
+        return e == fp::SafErr::Ok ? fp::SafErr::Io : e;
+    }
+
+    fp::SafErr rename(uint32_t root, const std::string& id, const std::string& name, std::string& out) const override
+    {
+        return up_.saf_made(true, root, id, name, false, out);
+    }
+
     void release() const override { up_.saf_release(); }
 
 private:
@@ -688,6 +758,7 @@ private:
             d.mime = in.str();
             d.size = in.i64();
             d.modified_ms = in.i64();
+            d.flags = in.i32();
             if (in.ok())
                 out.push_back(std::move(d));
         }
@@ -816,6 +887,7 @@ jlong core_open(JNIEnv* env, jclass, jstring files, jstring cache, jstring tree,
     c.boot = boot_id();
     c.fs = &b->fs;
     c.remover = &b->fs;
+    c.card = &b->fs;
     c.roots = &b->roots;
     c.lease_ms = lease_ms;
     c.offers = uint8_t(offers);

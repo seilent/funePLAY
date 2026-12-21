@@ -7,6 +7,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "../funeos/player/lib/m3u.h"
+
 namespace fp {
 
 namespace {
@@ -39,6 +41,47 @@ bool digits(const std::string& s)
     if (s.empty() || s.size() > 9 || (s.size() > 1 && s[0] == '0'))
         return false;
     return std::all_of(s.begin(), s.end(), [](char c) { return c >= '0' && c <= '9'; });
+}
+
+int errno_of(SafErr e)
+{
+    switch (e) {
+    case SafErr::Ok:
+        return 0;
+    case SafErr::Gone:
+        return ENOENT;
+    case SafErr::Revoked:
+        return EACCES;
+    case SafErr::Unmounted:
+        return ENOMEDIUM;
+    case SafErr::Timeout:
+        return ETIMEDOUT;
+    case SafErr::Taken:
+        return EEXIST;
+    default:
+        return EIO;
+    }
+}
+
+int errno_of(const TreeRes& r)
+{
+    if (r.cls == TreeErr::Ok)
+        return 0;
+    if (r.cls == TreeErr::Gone)
+        return ENOENT;
+    return r.err ? r.err : EIO;
+}
+
+std::string parent_of(const std::string& rel)
+{
+    size_t cut = rel.rfind('/');
+    return cut == std::string::npos ? std::string() : rel.substr(0, cut);
+}
+
+std::string name_of(const std::string& rel)
+{
+    size_t cut = rel.rfind('/');
+    return cut == std::string::npos ? rel : rel.substr(cut + 1);
 }
 
 }
@@ -197,6 +240,7 @@ TreeRes SafTreeFs::fetch(uint32_t root, const std::string& rel, const std::strin
     dir.id = id;
     dir.modified = modified;
     dir.kids = std::move(kids);
+    dir.stale = false;
     return {TreeErr::Ok, 0};
 }
 
@@ -212,7 +256,7 @@ TreeRes SafTreeFs::resolve(uint32_t root, const std::string& tree, const std::st
     {
         std::lock_guard<std::mutex> g(mu_);
         auto it = dirs_.find(key(root, parent));
-        if (it != dirs_.end()) {
+        if (it != dirs_.end() && !it->second.stale) {
             auto kid = it->second.kids.find(name);
             if (kid == it->second.kids.end())
                 return {TreeErr::Gone, ENOENT};
@@ -449,6 +493,257 @@ int SafTreeFs::unlink(const std::string& path, int64_t size) const
 void SafTreeFs::release() const
 {
     lister_.release();
+}
+
+void SafTreeFs::unseen(uint32_t root, const std::string& rel) const
+{
+    std::lock_guard<std::mutex> g(mu_);
+    auto it = dirs_.find(key(root, parent_of(rel)));
+    if (it != dirs_.end())
+        it->second.stale = true;
+}
+
+int SafTreeFs::found(const Where& w, std::string& tree, Child& out) const
+{
+    if (!w.ok || w.vroot || w.rel.empty())
+        return EINVAL;
+    TreeRes r = start(w, tree);
+    if (r.cls != TreeErr::Ok)
+        return r.err ? r.err : EIO;
+    unseen(w.root, w.rel);
+    return errno_of(resolve(w.root, tree, w.rel, out));
+}
+
+int SafTreeFs::stat(const std::string& path, CardStat& out) const
+{
+    out = CardStat{};
+    Where w = where(path);
+    std::string tree;
+    Child c;
+    if (int e = found(w, tree, c))
+        return e;
+    if (c.dir)
+        return EISDIR;
+    SafDoc d;
+    if (int e = errno_of(fresh(w.root, c.id, d)))
+        return e;
+    out.size = d.size;
+    out.mtime_ms = d.modified_ms;
+    return 0;
+}
+
+int SafTreeFs::folder(uint32_t root, const std::string& tree, const std::string& rel, Child& out) const
+{
+    if (rel.empty()) {
+        out = {tree, true};
+        return 0;
+    }
+    unseen(root, rel);
+    TreeRes r = resolve(root, tree, rel, out);
+    if (r.cls == TreeErr::Ok)
+        return out.dir ? 0 : ENOTDIR;
+    if (r.cls != TreeErr::Gone || r.err == ENOTDIR)
+        return errno_of(r);
+    Child p;
+    if (int e = folder(root, tree, parent_of(rel), p))
+        return e;
+    std::string id;
+    SafErr s = lister_.create(root, p.id, name_of(rel), true, id);
+    unseen(root, rel);
+    if (s != SafErr::Ok)
+        return s == SafErr::Taken ? EINVAL : errno_of(s);
+    out = {id, true};
+    return 0;
+}
+
+int SafTreeFs::put(uint32_t root, const Child& dir, const std::string& name, const std::vector<uint8_t>& bytes,
+                   std::string& id) const
+{
+    SafErr s = lister_.create(root, dir.id, name, false, id);
+    if (s != SafErr::Ok)
+        return s == SafErr::Taken ? EINVAL : errno_of(s);
+    int fd = -1;
+    s = lister_.open_write(root, id, fd);
+    int e = s == SafErr::Ok && fd >= 0 ? 0 : errno_of(s == SafErr::Ok ? SafErr::Io : s);
+    size_t at = 0;
+    while (!e && at < bytes.size()) {
+        ssize_t k = ::write(fd, bytes.data() + at, bytes.size() - at);
+        if (k < 0 && errno == EINTR)
+            continue;
+        if (k <= 0)
+            e = k < 0 ? errno : EIO;
+        else
+            at += size_t(k);
+    }
+    if (!e && fsync(fd) != 0 && errno != EINVAL && errno != EROFS)
+        e = errno;
+    if (fd >= 0 && ::close(fd) != 0 && !e)
+        e = errno;
+    if (e)
+        lister_.remove(root, id);
+    return e;
+}
+
+int SafTreeFs::write(const std::string& path, const std::vector<uint8_t>& bytes, bool fresh_only) const
+{
+    Where w = where(path);
+    if (!w.ok || w.vroot || w.rel.empty())
+        return EINVAL;
+    if (lister_.access(w.root) != RootAccess::Write)
+        return EACCES;
+    std::string tree;
+    TreeRes r = start(w, tree);
+    if (r.cls != TreeErr::Ok)
+        return r.err ? r.err : EIO;
+    Child dir;
+    if (int e = folder(w.root, tree, parent_of(w.rel), dir))
+        return e;
+    unseen(w.root, w.rel);
+    Child main, tmp;
+    TreeRes rm = resolve(w.root, tree, w.rel, main);
+    TreeRes rt = resolve(w.root, tree, w.rel + ".tmp", tmp);
+    for (const TreeRes& x : {rm, rt})
+        if (x.cls != TreeErr::Ok && x.cls != TreeErr::Gone)
+            return errno_of(x);
+    bool has = rm.cls == TreeErr::Ok, stale = rt.cls == TreeErr::Ok;
+    if ((has && main.dir) || (stale && tmp.dir))
+        return EISDIR;
+    if (fresh_only && (has || stale))
+        return EEXIST;
+    std::string name = name_of(w.rel), moved;
+    if (stale && !has) {
+        SafErr s = lister_.rename(w.root, tmp.id, name, moved);
+        unseen(w.root, w.rel);
+        if (s != SafErr::Ok)
+            return s == SafErr::Taken ? EIO : errno_of(s);
+        main = {moved, false, 0};
+        has = true;
+        stale = false;
+    }
+    if (stale) {
+        SafErr s = lister_.remove(w.root, tmp.id);
+        unseen(w.root, w.rel);
+        if (s != SafErr::Ok)
+            return errno_of(s);
+    }
+    std::string id;
+    int e = put(w.root, dir, name + ".tmp", bytes, id);
+    unseen(w.root, w.rel);
+    if (e)
+        return e;
+    SafDoc made;
+    e = errno_of(fresh(w.root, id, made));
+    if (e || !(made.flags & kSafRenames)) {
+        lister_.remove(w.root, id);
+        unseen(w.root, w.rel);
+        return e ? e : EOPNOTSUPP;
+    }
+    if (has) {
+        SafErr s = lister_.remove(w.root, main.id);
+        unseen(w.root, w.rel);
+        if (s != SafErr::Ok) {
+            SafDoc again;
+            TreeRes left = fresh(w.root, main.id, again);
+            if (left.cls == TreeErr::Ok && s != SafErr::Timeout) {
+                lister_.remove(w.root, id);
+                unseen(w.root, w.rel);
+            }
+            if (left.cls != TreeErr::Gone)
+                return errno_of(s);
+        }
+    }
+    SafErr s = lister_.rename(w.root, id, name, moved);
+    unseen(w.root, w.rel);
+    if (s == SafErr::Taken && fresh_only) {
+        lister_.remove(w.root, id);
+        unseen(w.root, w.rel);
+        return EEXIST;
+    }
+    return s == SafErr::Taken ? EIO : errno_of(s);
+}
+
+int SafTreeFs::rename(const std::string& from, const std::string& to) const
+{
+    Where a = where(from), b = where(to);
+    if (!a.ok || !b.ok || a.vroot || b.vroot || a.rel.empty() || b.rel.empty() || a.root != b.root ||
+        parent_of(a.rel) != parent_of(b.rel))
+        return EINVAL;
+    if (lister_.access(a.root) != RootAccess::Write)
+        return EACCES;
+    std::string tree;
+    Child c;
+    bool lone = false;
+    int e = found(a, tree, c);
+    if (e == ENOENT) {
+        Where t = a;
+        t.rel += ".tmp";
+        e = found(t, tree, c);
+        lone = true;
+    }
+    if (e)
+        return e;
+    if (c.dir)
+        return EISDIR;
+    std::string old = name_of(a.rel), src = lone ? old + ".tmp" : old, name = name_of(b.rel);
+    std::string want = fd::m3u_fold(name), wtmp = fd::m3u_fold(name + ".tmp");
+    auto clash = [&](const std::string& mine, std::string* stale) {
+        std::vector<std::pair<std::string, std::string>> kids;
+        {
+            std::lock_guard<std::mutex> g(mu_);
+            auto it = dirs_.find(key(a.root, parent_of(a.rel)));
+            if (it == dirs_.end())
+                return EIO;
+            for (const auto& k : it->second.kids)
+                kids.push_back({k.first, k.second.id});
+        }
+        for (const auto& k : kids) {
+            if (k.first == mine)
+                continue;
+            if (stale && k.first == old + ".tmp") {
+                *stale = k.second;
+                continue;
+            }
+            std::string f = fd::m3u_fold(k.first);
+            if (f == want || f == wtmp)
+                return EEXIST;
+        }
+        return 0;
+    };
+    std::string stale;
+    if (int t = clash(src, lone ? nullptr : &stale))
+        return t;
+    if (!stale.empty()) {
+        SafErr s = lister_.remove(a.root, stale);
+        unseen(a.root, a.rel);
+        if (s != SafErr::Ok)
+            return errno_of(s);
+    }
+    std::string id, done;
+    SafErr s = lister_.rename(a.root, c.id, name + ".tmp", id);
+    unseen(a.root, a.rel);
+    if (s != SafErr::Ok)
+        return s == SafErr::Taken ? EEXIST : errno_of(s);
+    s = lister_.rename(a.root, id, name, done);
+    unseen(a.root, a.rel);
+    if (s == SafErr::Ok)
+        return 0;
+    bool taken = s == SafErr::Taken;
+    if (!taken) {
+        Child y;
+        Where tw = b;
+        tw.rel += ".tmp";
+        int f = found(tw, tree, y);
+        if (f == ENOENT)
+            return found(b, tree, y) == 0 ? 0 : ETIMEDOUT;
+        if (f)
+            return ETIMEDOUT;
+        taken = clash(name + ".tmp", nullptr) != 0;
+    }
+    if (!taken)
+        return 0;
+    lister_.rename(a.root, id, src, done);
+    unseen(a.root, a.rel);
+    return EEXIST;
 }
 
 }

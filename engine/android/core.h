@@ -94,6 +94,7 @@ struct CoreConfig {
     std::string boot;
     const fd::TreeFs* fs = nullptr;
     const Remover* remover = nullptr;
+    const CardFs* card = nullptr;
     int64_t lease_ms = 60000;
     std::function<std::unique_ptr<OutStream>()> stream;
     std::function<int64_t()> clock;

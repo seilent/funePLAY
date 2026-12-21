@@ -122,7 +122,8 @@ file(GLOB_RECURSE set_src CONFIGURE_DEPENDS ${fo}/*.cpp)
 list(REMOVE_ITEM set_src ${fo}/audio/src/aac_core.cpp ${fo}/audio/src/aac_fdk.cpp ${fo}/audio/src/dec_mp3.cpp
     ${fo}/audio/src/dec_ape.cpp ${fo}/audio/tools/tubegen.cpp)
 set(own_src ${an}/dec_drmp3.cpp ${an}/dec_mac.cpp ${an}/sinkgain.cpp ${an}/aaudio_sink.cpp ${an}/volume.cpp
-    ${an}/saf_source.cpp ${an}/saf_treefs.cpp ${an}/ghost_fs.cpp ${an}/deleter.cpp ${an}/crashrec.cpp)
+    ${an}/saf_source.cpp ${an}/saf_treefs.cpp ${an}/ghost_fs.cpp ${an}/deleter.cpp ${an}/crashrec.cpp
+    ${an}/listwriter.cpp)
 if(ANDROID)
     list(APPEND own_src ${an}/aac_mediacodec.cpp ${an}/aaudio_stream.cpp ${an}/opensl_stream.cpp)
 endif()

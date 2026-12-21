@@ -24,11 +24,18 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
-enum class SafErr { Ok, Gone, Revoked, Unmounted, Io, Timeout }
+enum class SafErr { Ok, Gone, Revoked, Unmounted, Io, Timeout, Taken }
 
 enum class SafAccess { Write, ReadOnly, NoGrant }
 
-data class SafDoc(val id: String, val name: String, val mime: String, val size: Long, val modifiedMs: Long)
+data class SafDoc(
+    val id: String,
+    val name: String,
+    val mime: String,
+    val size: Long,
+    val modifiedMs: Long,
+    val flags: Int,
+)
 
 data class SafRoot(val id: Int, val uri: Uri)
 
@@ -39,6 +46,8 @@ class SafState(val err: SafErr, val tree: String)
 class SafList(val err: SafErr, val docs: List<SafDoc>)
 
 class SafFd(val err: SafErr, val fd: ParcelFileDescriptor?)
+
+class SafMade(val err: SafErr, val id: String)
 
 class SafTree(
     private val context: Context,
@@ -164,16 +173,58 @@ class SafTree(
 
     fun children(root: Int, id: String): SafList = query(root) { DocumentsContract.buildChildDocumentsUriUsingTree(it, id) }
 
-    fun open(root: Int, id: String): SafFd {
+    fun open(root: Int, id: String, mode: String = "r"): SafFd {
         val tree = uri(root) ?: return SafFd(SafErr.Gone, null)
         val doc = DocumentsContract.buildDocumentUriUsingTree(tree, id)
         val authority = tree.authority.orEmpty()
         return call(tree, { SafFd(it, null) }, { f -> f.fd?.let { runCatching { it.close() } } }) { signal ->
             client(authority, SafFd(SafErr.Unmounted, null)) { c ->
-                c.openFile(doc, "r", signal)?.let { SafFd(SafErr.Ok, it) } ?: SafFd(SafErr.Io, null)
+                c.openFile(doc, mode, signal)?.let { SafFd(SafErr.Ok, it) } ?: SafFd(SafErr.Io, null)
             }
         }
     }
+
+    fun create(root: Int, parent: String, name: String, dir: Boolean): SafMade {
+        val tree = uri(root) ?: return SafMade(SafErr.Gone, "")
+        val at = DocumentsContract.buildDocumentUriUsingTree(tree, parent)
+        val mime = if (dir) Document.MIME_TYPE_DIR else FILE_MIME
+        val late: (SafMade) -> Unit = { m ->
+            val doc = DocumentsContract.buildDocumentUriUsingTree(tree, m.id)
+            if (m.err == SafErr.Ok) runCatching { DocumentsContract.deleteDocument(context.contentResolver, doc) }
+        }
+        return call(tree, { SafMade(it, "") }, late) {
+            val made = DocumentsContract.createDocument(context.contentResolver, at, mime, name)
+                ?: return@call SafMade(SafErr.Io, "")
+            if (named(made) == name) {
+                SafMade(SafErr.Ok, DocumentsContract.getDocumentId(made))
+            } else {
+                DocumentsContract.deleteDocument(context.contentResolver, made)
+                SafMade(SafErr.Taken, "")
+            }
+        }
+    }
+
+    fun rename(root: Int, id: String, name: String): SafMade {
+        val tree = uri(root) ?: return SafMade(SafErr.Gone, "")
+        val doc = DocumentsContract.buildDocumentUriUsingTree(tree, id)
+        return call(tree, { SafMade(it, "") }, {}) {
+            val was = named(doc)
+            if (was.isEmpty()) return@call SafMade(SafErr.Io, "")
+            val moved = DocumentsContract.renameDocument(context.contentResolver, doc, name)
+                ?: return@call SafMade(SafErr.Io, "")
+            if (named(moved) == name) {
+                SafMade(SafErr.Ok, DocumentsContract.getDocumentId(moved))
+            } else {
+                val back = runCatching { DocumentsContract.renameDocument(context.contentResolver, moved, was) }
+                    .getOrNull()
+                SafMade(if (back != null) SafErr.Taken else SafErr.Io, "")
+            }
+        }
+    }
+
+    private fun named(doc: Uri): String = context.contentResolver.query(doc, NAME, null, null, null)
+        ?.use { if (it.moveToFirst()) it.getString(0) else null }
+        .orEmpty()
 
     private fun query(root: Int, at: (Uri) -> Uri): SafList {
         val tree = uri(root) ?: return SafList(SafErr.Gone, emptyList())
@@ -237,11 +288,19 @@ class SafTree(
         val mime = c.getColumnIndex(Document.COLUMN_MIME_TYPE)
         val size = c.getColumnIndex(Document.COLUMN_SIZE)
         val modified = c.getColumnIndex(Document.COLUMN_LAST_MODIFIED)
+        val flags = c.getColumnIndex(Document.COLUMN_FLAGS)
         fun text(i: Int) = if (i < 0 || c.isNull(i)) null else c.getString(i)
         fun number(i: Int) = if (i < 0 || c.isNull(i)) null else c.getLong(i)
         val out = ArrayList<SafDoc>(c.count)
         while (c.moveToNext()) {
-            out += SafDoc(text(id) ?: continue, text(name).orEmpty(), text(mime).orEmpty(), number(size) ?: -1L, number(modified) ?: 0L)
+            out += SafDoc(
+                text(id) ?: continue,
+                text(name).orEmpty(),
+                text(mime).orEmpty(),
+                number(size) ?: -1L,
+                number(modified) ?: 0L,
+                number(flags)?.toInt() ?: 0,
+            )
         }
         return out
     }
@@ -354,12 +413,15 @@ class SafTree(
         private const val ROOTS = "saf-roots"
         private const val EXTERNAL = "com.android.externalstorage.documents"
         private const val PRIMARY = "primary"
+        private const val FILE_MIME = "application/octet-stream"
+        private val NAME = arrayOf(Document.COLUMN_DISPLAY_NAME)
         private val PROJECTION = arrayOf(
             Document.COLUMN_DOCUMENT_ID,
             Document.COLUMN_DISPLAY_NAME,
             Document.COLUMN_MIME_TYPE,
             Document.COLUMN_SIZE,
             Document.COLUMN_LAST_MODIFIED,
+            Document.COLUMN_FLAGS,
         )
 
         fun volumeOf(tree: Uri): String? =
