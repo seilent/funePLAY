@@ -40,6 +40,7 @@ constexpr char kFavoritesFile[] = "favorites.bin";
 constexpr char kListsFile[] = "lists.bin";
 constexpr char kNamesFile[] = "list-names.bin";
 constexpr char kAliasFile[] = "list-alias.bin";
+constexpr char kFavCardFile[] = "favorites-card.bin";
 constexpr size_t kAliasCap = 4096;
 constexpr char kOffsetsFile[] = "lyroff.bin";
 constexpr char kCuesFile[] = "cues.bin";
@@ -51,6 +52,9 @@ constexpr char kHandDir[] = "hand";
 constexpr char kListName[] = "playlist ";
 constexpr char kListStem[] = "playlist";
 constexpr char kNoWrite[] = "no write access";
+constexpr char kFavUnread[] = "favorites not readable";
+constexpr char kFavStem[] = "favorites";
+constexpr uint64_t kFavTag = ~uint64_t(0);
 constexpr int64_t kNsPerMs = 1000000;
 constexpr size_t kStoreCap = 64u << 20;
 constexpr size_t kPictureCap = 16u << 20;
@@ -1844,6 +1848,12 @@ void Shelf::load()
     read_favorites(c_.dir + "/" + kFavoritesFile, live_.fav_rev, live_.favorites);
     read_lists(c_.dir + "/" + kListsFile, live_.lists_rev, live_.next_list, live_.lists);
     read_names(c_.dir + "/" + kNamesFile, live_.list_names);
+    if (read_store(c_.dir + "/" + kFavCardFile, b)) {
+        w::Reader in(b.data(), b.size());
+        std::string src = in.str();
+        if (in.ok())
+            live_.fav_source = src;
+    }
     if (read_store(c_.dir + "/" + kAliasFile, b)) {
         w::Reader in(b.data(), b.size());
         int32_t n = in.i32();
@@ -3047,8 +3057,9 @@ void Shelf::card_put(TreeEdit& e)
         j.op = CardOp::Make;
         j.source = e.d.dir;
         j.to = e.d.list.source;
-        j.stem = kListStem;
-        j.from = 1;
+        bool fav = tree_favorites(e.d.list.source);
+        j.stem = fav ? kFavStem : kListStem;
+        j.from = fav ? 2 : 1;
         j.bytes = fd::m3u_bytes(e.d.doc);
         j.used = list_folds();
         writer_->reserve(j.to, true);
@@ -3100,6 +3111,10 @@ bool Shelf::card_tick(std::vector<std::string>& not_renamed)
         }
         if (j.op == CardOp::Make) {
             trees = true;
+            if (j.tag == kFavTag) {
+                fav_migrated(j);
+                continue;
+            }
             if (j.tag) {
                 migrated(j);
                 continue;
@@ -3306,7 +3321,8 @@ bool Shelf::card_tick(std::vector<std::string>& not_renamed)
 
 void Shelf::merge_trees(const View& v)
 {
-    if (edit_snap_ != v.snap_ptr()) {
+    bool fresh_view = edit_snap_ != v.snap_ptr();
+    if (fresh_view) {
         edit_snap_ = v.snap_ptr();
         for (auto& e : edits_)
             if (!e.second.gone)
@@ -3353,6 +3369,8 @@ void Shelf::merge_trees(const View& v)
         ids.insert(int64_t(tree_list_id(p.source)));
     for (const UserList& u : live_.lists)
         ids.insert(u.id);
+    if (!live_.fav_source.empty())
+        live_.fav_rev++;
     size_t had = live_.aliases.size();
     for (auto it = live_.aliases.begin(); it != live_.aliases.end();)
         it = ids.count(it->first) ? live_.aliases.erase(it) : std::next(it);
@@ -3581,9 +3599,202 @@ w::Reply Shelf::set_artists(bool by_album)
     return w::Reply::done();
 }
 
+const fd::Playlist* Shelf::fav_list(const View& v, const fd::PlaylistSet* set, const std::string& source)
+{
+    std::string k = fd::m3u_fold(source);
+    for (const fd::PlaylistSet* s : {set, v.lists()})
+        if (s)
+            for (const fd::Playlist& p : s->lists)
+                if (fd::m3u_fold(p.source) == k)
+                    return &p;
+    return nullptr;
+}
+
+int Shelf::fav_card(const View& v, TreeEdit*& e)
+{
+    e = nullptr;
+    std::string src;
+    {
+        std::lock_guard<std::mutex> l(mu_);
+        src = live_.fav_source;
+    }
+    if (src.empty() || !writer_)
+        return 0;
+    if (edit_snap_ != v.snap_ptr())
+        merge_trees(v);
+    std::string key = fd::m3u_fold(src);
+    auto it = edits_.find(key);
+    if (it != edits_.end()) {
+        if (it->second.gone || it->second.fetch)
+            return -1;
+        e = &it->second;
+        return 1;
+    }
+    const fd::TreeFs* fs = c_.fs ? c_.fs : &posix_;
+    std::vector<uint8_t> raw;
+    TreeEdit n;
+    edit_init(n.d, src);
+    int err = card_read(*fs, *c_.card, c_.tree + "/" + src, raw, n.base);
+    if (err == ENOENT) {
+        if (!writer_->claim(src))
+            return -1;
+        n.made = true;
+    } else if (err) {
+        return -1;
+    } else {
+        n.d.doc = fd::m3u_parse(raw, n.d.dir, c_.tree);
+    }
+    n.d.resolve(edit_snap_.get(), c_.dir + "/" + kLibDir, not_read_);
+    e = &(edits_[key] = std::move(n));
+    {
+        std::lock_guard<std::mutex> l(mu_);
+        shared_.reset();
+        live_.fav_rev++;
+    }
+    return 1;
+}
+
+void Shelf::fav_edited(TreeEdit& e, const View& v)
+{
+    {
+        std::lock_guard<std::mutex> l(mu_);
+        shared_.reset();
+        live_.fav_rev++;
+    }
+    tree_edited(e, v);
+}
+
+void Shelf::fav_tick()
+{
+    std::shared_ptr<const View> v = current();
+    if (!writer_ || fav_moving_ || !v || !ready() || !not_read_.empty() || v->gen() == fav_gen_)
+        return;
+    fav_gen_ = v->gen();
+    std::string root = card_root(), src = root.empty() ? "" : root + "/" + fd::kFavoritesFile;
+    std::vector<uint64_t> favs;
+    int64_t rev = 0;
+    {
+        std::lock_guard<std::mutex> l(mu_);
+        favs = live_.favorites;
+        rev = live_.fav_rev;
+    }
+    if (src.empty())
+        return;
+    if (favs.empty()) {
+        std::lock_guard<std::mutex> l(mu_);
+        const std::string& was = live_.fav_source;
+        std::string held = was.substr(0, was.find('/'));
+        if (!was.empty() && std::any_of(shown_roots_.begin(), shown_roots_.end(), [&held](const w::Root& r) {
+                return "r" + std::to_string(r.id) == held;
+            }))
+            return;
+        if (live_.fav_source != src) {
+            shared_.reset();
+            live_.fav_source = src;
+            live_.fav_rev++;
+            w::Writer o;
+            o.str(src);
+            write_store(persist_, c_.dir + "/" + kFavCardFile, seal_store(o));
+        }
+        return;
+    }
+    if (fav_failed_)
+        return;
+    fd::ListDoc d;
+    edit_init(d, src);
+    std::vector<uint32_t> rows;
+    for (uint64_t id : favs)
+        if (v->track_of(id) != fd::kNone)
+            rows.push_back(v->track_of(id));
+    if (rows.empty() || d.add(v->snap(), rows, false, false) <= 0)
+        d.doc.items.push_back({"#EXTM3U" + d.doc.eol, "", false, 0xFFFFFFFFu});
+    CardJob j;
+    j.op = CardOp::Make;
+    j.source = d.dir;
+    j.to = src;
+    j.stem = kFavStem;
+    j.from = 2;
+    j.used = list_folds();
+    j.tag = kFavTag;
+    j.bytes = fd::m3u_bytes(d.doc);
+    fav_moving_ = true;
+    fav_failed_ = true;
+    fav_moved_rev_ = rev;
+    card_job(std::move(j));
+}
+
+void Shelf::fav_migrated(const CardJob& j)
+{
+    fav_moving_ = false;
+    fav_gen_ = 0;
+    std::string wk = fd::m3u_fold(j.wrote);
+    if (j.err || edits_.count(wk))
+        return;
+    std::vector<uint64_t> favs;
+    bool moved = false;
+    int64_t rev = 0;
+    {
+        std::lock_guard<std::mutex> l(mu_);
+        shared_.reset();
+        favs = live_.favorites;
+        moved = live_.fav_rev != fav_moved_rev_;
+        live_.favorites.clear();
+        live_.fav_rev++;
+        save_favorites();
+        live_.fav_source = j.to;
+        rev = ++live_.lists_rev;
+        w::Writer o;
+        o.str(j.to);
+        write_store(persist_, c_.dir + "/" + kFavCardFile, seal_store(o));
+    }
+    TreeEdit n;
+    edit_init(n.d, j.wrote);
+    n.d.doc = fd::m3u_parse(j.bytes, n.d.dir, c_.tree);
+    n.base = j.now;
+    n.rev = rev;
+    if (moved) {
+        std::shared_ptr<const View> v = current();
+        std::vector<uint32_t> rows;
+        for (uint64_t id : favs)
+            if (v->track_of(id) != fd::kNone)
+                rows.push_back(v->track_of(id));
+        n.d.doc = fd::M3u{};
+        if (rows.empty() || n.d.add(v->snap(), rows, false, false) <= 0)
+            n.d.doc.items.push_back({"#EXTM3U" + n.d.doc.eol, "", false, 0xFFFFFFFFu});
+        n.dirty = true;
+    }
+    n.d.resolve(edit_snap_.get(), c_.dir + "/" + kLibDir, not_read_);
+    fd::log_info("funeplayer: favorites to %s\n", j.wrote.c_str());
+    TreeEdit& m = edits_[wk] = std::move(n);
+    save_edit(m);
+    card_put(m);
+}
+
 w::Reply Shelf::toggle_favorite(int64_t track)
 {
     std::shared_ptr<const View> v = current();
+    TreeEdit* e = nullptr;
+    int mode = fav_card(*v, e);
+    if (mode < 0)
+        return w::Reply::failed(w::Fault::State, kFavUnread);
+    if (mode > 0) {
+        uint32_t t = v->track_of(uint64_t(track));
+        const std::vector<uint32_t>& at = e->d.list.tracks;
+        bool on = t == fd::kNone || std::find(at.begin(), at.end(), t) == at.end();
+        if (on && t == fd::kNone)
+            return w::Reply::of_flag(false);
+        if (on) {
+            e->d.add(v->snap(), {t}, true, true);
+        } else {
+            for (size_t i = 0; i < e->d.list.tracks.size();)
+                if (e->d.list.tracks[i] == t && e->d.remove_row(i, t))
+                    i = 0;
+                else
+                    i++;
+        }
+        fav_edited(*e, *v);
+        return w::Reply::of_flag(on);
+    }
     std::lock_guard<std::mutex> l(mu_);
     shared_.reset();
     auto it = std::find(live_.favorites.begin(), live_.favorites.end(), uint64_t(track));
@@ -3601,6 +3812,21 @@ w::Reply Shelf::toggle_favorite(int64_t track)
 
 w::Reply Shelf::favorites_add(const std::vector<uint64_t>& tracks)
 {
+    std::shared_ptr<const View> v = current();
+    TreeEdit* e = nullptr;
+    int mode = fav_card(*v, e);
+    if (mode < 0)
+        return w::Reply::failed(w::Fault::State, kFavUnread);
+    if (mode > 0) {
+        std::vector<uint32_t> rows;
+        for (uint64_t id : tracks)
+            if (v->track_of(id) != fd::kNone)
+                rows.push_back(v->track_of(id));
+        int n = e->d.add(v->snap(), rows, true, true);
+        if (n > 0)
+            fav_edited(*e, *v);
+        return w::Reply::of_id(int64_t(std::max(n, 0)));
+    }
     std::lock_guard<std::mutex> l(mu_);
     std::vector<uint64_t> batch;
     for (uint64_t t : tracks)
@@ -3619,6 +3845,21 @@ w::Reply Shelf::favorites_add(const std::vector<uint64_t>& tracks)
 w::Reply Shelf::favorites_remove(int32_t index, int64_t revision)
 {
     std::shared_ptr<const View> v = current();
+    TreeEdit* e = nullptr;
+    int mode = fav_card(*v, e);
+    if (mode < 0)
+        return w::Reply::failed(w::Fault::State, kFavUnread);
+    if (mode > 0) {
+        {
+            std::lock_guard<std::mutex> l(mu_);
+            if (live_.fav_rev != revision)
+                return w::Reply::stale(revision);
+        }
+        const std::vector<uint32_t>& at = e->d.list.tracks;
+        if (index >= 0 && size_t(index) < at.size() && e->d.remove_row(size_t(index), at[size_t(index)]))
+            fav_edited(*e, *v);
+        return w::Reply::done();
+    }
     std::lock_guard<std::mutex> l(mu_);
     if (live_.fav_rev != revision)
         return w::Reply::stale(revision);
@@ -3638,6 +3879,36 @@ w::Reply Shelf::favorites_remove(int32_t index, int64_t revision)
 w::Reply Shelf::favorites_move(int32_t from, int32_t to, int64_t revision)
 {
     std::shared_ptr<const View> v = current();
+    TreeEdit* e = nullptr;
+    int mode = fav_card(*v, e);
+    if (mode < 0)
+        return w::Reply::failed(w::Fault::State, kFavUnread);
+    if (mode > 0) {
+        {
+            std::lock_guard<std::mutex> l(mu_);
+            if (live_.fav_rev != revision)
+                return w::Reply::stale(revision);
+        }
+        size_t n = e->d.list.tracks.size();
+        if (from < 0 || to < 0 || size_t(from) >= n || size_t(to) >= n || from == to)
+            return w::Reply::done();
+        uint32_t track = e->d.list.tracks[size_t(from)];
+        int d = to > from ? 1 : -1;
+        long row = from;
+        bool moved = false;
+        while (row != to) {
+            long next = e->d.move_row(size_t(row), track, d);
+            if (next < 0)
+                break;
+            moved = true;
+            row = next;
+            if ((d > 0 && row > to) || (d < 0 && row < to))
+                break;
+        }
+        if (moved)
+            fav_edited(*e, *v);
+        return w::Reply::done();
+    }
     std::lock_guard<std::mutex> l(mu_);
     if (live_.fav_rev != revision)
         return w::Reply::stale(revision);
@@ -4060,6 +4331,7 @@ std::vector<std::string> Shelf::list_tick()
         merge_trees(*current());
     migrate_lists();
     migrate_names();
+    fav_tick();
     if (!persist_ || !list_waiting())
         return out;
     uint64_t low = persist_->done_below();
@@ -4326,6 +4598,13 @@ void Shelf::live_rows(const View& v, const Live& s, const w::Listing& l, Listed&
     }
     case w::Listing::Favorites:
         out.revision = s.fav_rev;
+        if (!s.fav_source.empty()) {
+            if (const fd::Playlist* p = fav_list(v, tree_lists(v, s), s.fav_source))
+                for (uint32_t t : p->tracks)
+                    if (t < v.snap().tracks())
+                        out.rows.push_back(v.song_row(t));
+            return;
+        }
         for (uint64_t id : s.favorites) {
             uint32_t t = v.track_of(id);
             if (t != fd::kNone)
@@ -4464,6 +4743,13 @@ ThroughList Shelf::through_list(const w::Listing& l, std::vector<uint32_t>& out,
     {
         std::lock_guard<std::mutex> lk(mu_);
         s = shared();
+    }
+    if (l.tag == w::Listing::Favorites && !s->fav_source.empty()) {
+        if (const fd::Playlist* p = fav_list(*at, tree_lists(*at, *s), s->fav_source))
+            for (uint32_t t : p->tracks)
+                if (t < at->snap().tracks())
+                    out.push_back(t);
+        return ThroughList::Ready;
     }
     if (l.tag == w::Listing::Favorites) {
         for (uint64_t id : s->favorites) {
@@ -4745,6 +5031,13 @@ bool Shelf::answer(uint32_t gen, const w::Query& q, w::Answer& out)
             out.tag = w::Answer::Flag;
             out.flag = std::any_of(live_.pins.begin(), live_.pins.end(),
                                    [&](const PinRec& p) { return p.kind == q.kind && p.id == uint64_t(q.id); });
+            return true;
+        }
+        if (q.tag == w::Query::Favorite && !live_.fav_source.empty()) {
+            out.tag = w::Answer::Flag;
+            uint32_t t = v->track_of(uint64_t(q.id));
+            const fd::Playlist* p = fav_list(*v, tree_lists(*v, live_), live_.fav_source);
+            out.flag = t != fd::kNone && p && std::find(p->tracks.begin(), p->tracks.end(), t) != p->tracks.end();
             return true;
         }
         if (q.tag == w::Query::Favorite) {

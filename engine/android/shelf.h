@@ -412,6 +412,7 @@ private:
         std::map<std::string, int64_t> tree_revs;
         std::map<std::string, ListName> list_names;
         std::map<int64_t, int64_t> aliases;
+        std::string fav_source;
     };
 
     struct TreeAt {
@@ -457,6 +458,11 @@ private:
     void migrate_lists();
     void migrated(const CardJob& j);
     void migrate_names();
+    int fav_card(const View& v, TreeEdit*& e);
+    void fav_edited(TreeEdit& e, const View& v);
+    void fav_tick();
+    void fav_migrated(const CardJob& j);
+    static const fd::Playlist* fav_list(const View& v, const fd::PlaylistSet* set, const std::string& source);
     w::Reply move_list(const View& at_view, int64_t id, const std::string& from, const std::string& name,
                        const std::string& shown, const std::vector<uint32_t>& tracks, bool quiet);
     void card_put(TreeEdit& e);
@@ -550,6 +556,9 @@ private:
     uint32_t migrate_gen_ = 0;
     std::set<int64_t> migrate_failed_;
     std::set<std::string> names_tried_;
+    uint32_t fav_gen_ = 0;
+    bool fav_moving_ = false, fav_failed_ = false;
+    int64_t fav_moved_rev_ = 0;
     std::vector<ListWait> list_waits_;
     std::set<std::string> list_failed_;
     std::map<int64_t, RenameWait> renames_;
