@@ -455,6 +455,7 @@ private:
     void unbare();
     std::vector<std::string> list_folds() const;
     std::string card_root() const;
+    bool root_writes(const std::string& source) const;
     void migrate_lists();
     void migrated(const CardJob& j);
     void migrate_names();

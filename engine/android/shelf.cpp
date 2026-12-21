@@ -70,7 +70,7 @@ constexpr char kOldOggDir[] = "ogg";
 constexpr char kTreesDir[] = "trees";
 constexpr char kRulesFile[] = "scan-rules";
 constexpr size_t kListCap = 1u << 20;
-constexpr char kListUnread[] = "playlist unreadable";
+constexpr char kListUnread[] = "playlist not readable";
 
 std::string over_cap()
 {
@@ -2857,6 +2857,11 @@ std::vector<std::string> Shelf::list_folds() const
     return out;
 }
 
+bool Shelf::root_writes(const std::string& source) const
+{
+    return remover().access(c_.tree + "/" + source.substr(0, source.find('/'))) == RootAccess::Write;
+}
+
 std::string Shelf::card_root() const
 {
     std::vector<w::Root> rs;
@@ -3620,6 +3625,8 @@ int Shelf::fav_card(const View& v, TreeEdit*& e)
     }
     if (src.empty() || !writer_)
         return 0;
+    if (!root_writes(src))
+        return -2;
     if (edit_snap_ != v.snap_ptr())
         merge_trees(v);
     std::string key = fd::m3u_fold(src);
@@ -3775,6 +3782,8 @@ w::Reply Shelf::toggle_favorite(int64_t track)
     std::shared_ptr<const View> v = current();
     TreeEdit* e = nullptr;
     int mode = fav_card(*v, e);
+    if (mode == -2)
+        return w::Reply::failed(w::Fault::Refused, kNoWrite);
     if (mode < 0)
         return w::Reply::failed(w::Fault::State, kFavUnread);
     if (mode > 0) {
@@ -3815,6 +3824,8 @@ w::Reply Shelf::favorites_add(const std::vector<uint64_t>& tracks)
     std::shared_ptr<const View> v = current();
     TreeEdit* e = nullptr;
     int mode = fav_card(*v, e);
+    if (mode == -2)
+        return w::Reply::failed(w::Fault::Refused, kNoWrite);
     if (mode < 0)
         return w::Reply::failed(w::Fault::State, kFavUnread);
     if (mode > 0) {
@@ -3847,6 +3858,8 @@ w::Reply Shelf::favorites_remove(int32_t index, int64_t revision)
     std::shared_ptr<const View> v = current();
     TreeEdit* e = nullptr;
     int mode = fav_card(*v, e);
+    if (mode == -2)
+        return w::Reply::failed(w::Fault::Refused, kNoWrite);
     if (mode < 0)
         return w::Reply::failed(w::Fault::State, kFavUnread);
     if (mode > 0) {
@@ -3881,6 +3894,8 @@ w::Reply Shelf::favorites_move(int32_t from, int32_t to, int64_t revision)
     std::shared_ptr<const View> v = current();
     TreeEdit* e = nullptr;
     int mode = fav_card(*v, e);
+    if (mode == -2)
+        return w::Reply::failed(w::Fault::Refused, kNoWrite);
     if (mode < 0)
         return w::Reply::failed(w::Fault::State, kFavUnread);
     if (mode > 0) {
@@ -4001,6 +4016,8 @@ w::Reply Shelf::list_add(int64_t id, const std::vector<uint64_t>& tracks)
         return w::Reply::done();
     if (!tree_writable(t.source))
         return w::Reply::failed(w::Fault::Refused, "");
+    if (!root_writes(t.source))
+        return w::Reply::failed(w::Fault::Refused, kNoWrite);
     if (tracks.empty())
         return w::Reply::done();
     bool unread = false;
@@ -4046,6 +4063,8 @@ w::Reply Shelf::list_remove(int64_t id, int32_t index, int64_t revision)
         return w::Reply::done();
     if (!tree_writable(t.source))
         return w::Reply::failed(w::Fault::Refused, "");
+    if (!root_writes(t.source))
+        return w::Reply::failed(w::Fault::Refused, kNoWrite);
     if ((base | t.rev) != revision)
         return w::Reply::stale(revision);
     if (index < 0 || size_t(index) >= t.tracks.size())
@@ -4094,6 +4113,8 @@ w::Reply Shelf::list_move(int64_t id, int32_t from, int32_t to, int64_t revision
         return w::Reply::done();
     if (!tree_writable(t.source))
         return w::Reply::failed(w::Fault::Refused, "");
+    if (!root_writes(t.source))
+        return w::Reply::failed(w::Fault::Refused, kNoWrite);
     if ((base | t.rev) != revision)
         return w::Reply::stale(revision);
     if (from < 0 || to < 0 || size_t(from) >= t.tracks.size() || size_t(to) >= t.tracks.size() || from == to)
@@ -4142,6 +4163,8 @@ w::Reply Shelf::delete_list(int64_t id, bool* gone)
         return w::Reply::done();
     if (!tree_writable(t.source))
         return w::Reply::failed(w::Fault::Refused, "");
+    if (!root_writes(t.source))
+        return w::Reply::failed(w::Fault::Refused, kNoWrite);
     std::string key = fd::m3u_fold(t.source);
     bool had = edits_.count(key) != 0;
     TreeEdit& e = edits_[key];
@@ -4223,6 +4246,8 @@ w::Reply Shelf::move_list(const View& at_view, int64_t id, const std::string& fr
 {
     const View* v = &at_view;
     std::string fk = fd::m3u_fold(from);
+    if (writer_ && !root_writes(from))
+        return w::Reply::failed(w::Fault::Refused, kNoWrite);
     if (!writer_)
         return w::Reply::failed(w::Fault::Refused, "");
     if (writing_.count(fk))
