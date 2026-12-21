@@ -32,7 +32,7 @@ data class BackdropInputs(val photos: Photos?, val player: StateFlow<PlayerState
 
 private data class Want(val photos: Photos, val track: Long, val w: Int, val h: Int, val revision: Long)
 
-private class Drawn(val ref: PhotoRef, val w: Int, val h: Int, val picture: NpPicture)
+private class Drawn(val ref: PhotoRef, val ask: Want, val picture: NpPicture)
 
 private sealed interface Wanted {
     data object None : Wanted
@@ -47,9 +47,12 @@ class ArtistPhoto(
     private val shown: () -> PhotoRef?,
     private val asked: () -> Long? = { null },
     private val wants: (Long?) -> Boolean,
+    private val steady: () -> Boolean,
     private val drawn: (NpPicture) -> Boolean = { true },
 ) {
     fun ref(): PhotoRef? = shown()
+
+    fun settled(): Boolean = steady()
 
     fun track(): Long? = asked()
 
@@ -98,7 +101,11 @@ fun artistBackdrop(
                 shown = null
                 return null
             }
-            shown?.takeIf { it.ref.id == ref.id && it.ref.crc == ref.crc && it.w == w.w && it.h == w.h }?.let { return it.picture }
+            val s = shown?.takeIf { it.ref.id == ref.id && it.ref.crc == ref.crc && it.ask.w == w.w && it.ask.h == w.h }
+            if (s != null) {
+                shown = Drawn(ref, w, s.picture)
+                return s.picture
+            }
             val bytes = w.photos.bytes(ref, w.w, w.h)
             if (bytes == null) {
                 shown = null
@@ -113,7 +120,7 @@ fun artistBackdrop(
             }
             return NpPicture(bmp.asImageBitmap()).also {
                 prev = shown?.takeIf { d -> d.ref.id == ref.id && d.ref.crc == ref.crc }
-                shown = Drawn(ref, w.w, w.h, it)
+                shown = Drawn(ref, w, it)
             }
         } catch (e: CancellationException) {
             throw e
@@ -143,7 +150,10 @@ fun artistBackdrop(
         is Wanted.Read -> v.photo || v.track != track
     }
 
-    return ArtistPhoto(shownPicture, { shown?.ref }, { last?.track }, ::wants) { p ->
+    fun forAsk(d: Drawn): Boolean = d.ask.track == last?.track && d.ask.revision == last?.revision
+
+    val settled = { shown?.let(::forAsk) != false }
+    return ArtistPhoto(shownPicture, { shown?.takeIf(::forAsk)?.ref }, { last?.track }, ::wants, settled) { p ->
         val r = read
         r != null && (drawnAs(shown, p, r) || drawnAs(prev, p, r))
     }
