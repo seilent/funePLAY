@@ -32,7 +32,7 @@ data class BackdropInputs(val photos: Photos?, val player: StateFlow<PlayerState
 
 private data class Want(val photos: Photos, val track: Long, val w: Int, val h: Int, val revision: Long)
 
-private class Drawn(val ref: PhotoRef, val ask: Want, val picture: NpPicture)
+private class Drawn(val ref: PhotoRef, val ask: Want, val picture: NpPicture, val was: NpPicture?)
 
 private sealed interface Wanted {
     data object None : Wanted
@@ -72,7 +72,6 @@ fun artistBackdrop(
     var last: Want? = null
     var shown: Drawn? = null
     var read: PhotoRef? = null
-    var prev: Drawn? = null
     var wanted by mutableStateOf<Wanted>(Wanted.Pending)
 
     fun want(i: BackdropInputs, photos: Photos, s: PlayerState, on: Boolean, revision: Long): Want? {
@@ -103,7 +102,7 @@ fun artistBackdrop(
             }
             val s = shown?.takeIf { it.ref.id == ref.id && it.ref.crc == ref.crc && it.ask.w == w.w && it.ask.h == w.h }
             if (s != null) {
-                shown = Drawn(ref, w, s.picture)
+                shown = Drawn(ref, w, s.picture, s.was)
                 return s.picture
             }
             val bytes = w.photos.bytes(ref, w.w, w.h)
@@ -119,8 +118,7 @@ fun artistBackdrop(
                 return null
             }
             return NpPicture(bmp.asImageBitmap()).also {
-                prev = shown?.takeIf { d -> d.ref.id == ref.id && d.ref.crc == ref.crc }
-                shown = Drawn(ref, w, it)
+                shown = Drawn(ref, w, it, shown?.takeIf { d -> d.ref.id == ref.id && d.ref.crc == ref.crc }?.picture)
             }
         } catch (e: CancellationException) {
             throw e
@@ -142,7 +140,6 @@ fun artistBackdrop(
         }
     }.flowWithLifecycle(lifecycle, Lifecycle.State.STARTED).distinctUntilChanged().mapLatest { picture(it) }
         .stateIn(scope, SharingStarted.Eagerly, null)
-    fun drawnAs(d: Drawn?, p: NpPicture, r: PhotoRef): Boolean = d != null && d.picture === p && d.ref.id == r.id && d.ref.crc == r.crc
 
     fun wants(track: Long?): Boolean = track != null && when (val v = wanted) {
         Wanted.None -> false
@@ -155,6 +152,7 @@ fun artistBackdrop(
     val settled = { shown?.let(::forAsk) != false }
     return ArtistPhoto(shownPicture, { shown?.takeIf(::forAsk)?.ref }, { last?.track }, ::wants, settled) { p ->
         val r = read
-        r != null && (drawnAs(shown, p, r) || drawnAs(prev, p, r))
+        val d = shown
+        r != null && d != null && d.ref.id == r.id && d.ref.crc == r.crc && (d.picture === p || d.was === p)
     }
 }
