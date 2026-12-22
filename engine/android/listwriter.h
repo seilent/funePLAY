@@ -32,7 +32,7 @@ struct CardBase {
     bool operator==(const CardBase& o) const { return size == o.size && mtime == o.mtime && hash == o.hash; }
 };
 
-enum class CardOp : uint8_t { Put, Make, Drop, Move };
+enum class CardOp : uint8_t { Put, Make, Drop, Move, Read };
 
 struct CardJob {
     CardOp op = CardOp::Put;
@@ -78,6 +78,7 @@ private:
     void make(CardJob& j) const;
     void drop(CardJob& j) const;
     void move(CardJob& j) const;
+    void read(CardJob& j, const std::string& source) const;
     bool fresh(CardJob& j, const std::string& dir) const;
     void settle(CardJob& j) const;
     std::string path(const std::string& source) const { return tree_ + "/" + source; }

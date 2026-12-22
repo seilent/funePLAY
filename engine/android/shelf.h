@@ -456,8 +456,11 @@ private:
     void merge_trees(const View& v);
     void resolve_doc(fd::ListDoc& d) const;
     void read_doc(fd::ListDoc& d, const std::vector<uint8_t>& raw) const;
-    void bridge(const CardJob& j);
+    void bridge(const CardJob& j, const std::string& source);
     bool release_bridges();
+    void write_failed(const CardJob& j, TreeEdit& e, const std::string& key, bool from_read);
+    bool root_out(const std::string& source) const;
+    void drop_record(const std::string& source);
     void load_edits();
     bool read_edit(const std::string& path, TreeEdit& e) const;
     static bool read_names(const std::string& path, std::map<std::string, ListName>& out);
@@ -563,6 +566,7 @@ private:
     std::shared_ptr<const fd::PlaylistSet> lists_;
     std::map<std::string, TreeEdit> edits_;
     std::map<std::string, TreeBridge> bridges_;
+    std::set<std::string> owed_;
     std::unique_ptr<ListWriter> writer_;
     std::set<std::string> writing_;
     int64_t migrating_ = 0, migrate_rev_ = 0;

@@ -54,6 +54,8 @@ const char* op_name(CardOp op)
         return "delete";
     case CardOp::Move:
         return "rename";
+    case CardOp::Read:
+        return "read";
     }
     return "";
 }
@@ -179,13 +181,30 @@ void ListWriter::run()
         case CardOp::Move:
             move(j);
             break;
+        case CardOp::Read:
+            read(j, j.source);
+            break;
         }
-        fd::log_info("funeplayer: playlist %s %s%s%s%s, %d\n", op_name(j.op), j.source.c_str(),
+        bool wrote = j.op == CardOp::Put || j.op == CardOp::Drop || (j.op == CardOp::Make && !j.tag);
+        bool reread = j.op == CardOp::Read || (wrote && j.err && j.err != ECANCELED && !quit_);
+        if (reread && j.op != CardOp::Read)
+            read(j, j.op == CardOp::Make ? j.to : j.source);
+        fd::log_info("funeplayer: playlist %s %s%s%s%s, %d%s%s\n", op_name(j.op), j.source.c_str(),
                      j.wrote.empty() || j.wrote == j.source ? "" : " to ", j.wrote == j.source ? "" : j.wrote.c_str(),
-                     j.kept ? ", the card file kept" : "", j.err);
+                     j.kept ? ", the card file kept" : "", j.err, reread ? ", read " : "",
+                     reread ? std::to_string(j.card_err).c_str() : "");
         l.lock();
         done_.push_back(std::move(j));
     }
+}
+
+void ListWriter::read(CardJob& j, const std::string& source) const
+{
+    std::string at;
+    CardBase base;
+    j.card_err = card_at(fs_, card_, path(source), j.card_bytes, base, at);
+    if (j.card_err)
+        j.card_bytes.clear();
 }
 
 void ListWriter::settle(CardJob& j) const
