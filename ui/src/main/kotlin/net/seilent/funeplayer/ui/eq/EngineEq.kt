@@ -207,7 +207,7 @@ class EngineEq(
 
     override fun renameRefusal(slot: String, key: String, name: String): String? = when {
         name == key -> null
-        !AutoEq.validName(name) -> NAME_NOT_ALLOWED
+        !AutoEq.validName(name) || AutoEq.foldKey(name) == EQ_DEFAULT -> NAME_NOT_ALLOWED
         shown(slot).presets.any { it != key && AutoEq.foldKey(it) == AutoEq.foldKey(name) } -> NAME_TAKEN
         else -> null
     }
