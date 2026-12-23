@@ -34,8 +34,8 @@ android {
         applicationId = "net.seilent.funeplayer"
         minSdk = 24
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.2.2"
+        versionCode = 6
+        versionName = "0.3.0"
         buildConfigField("boolean", "SAVER_ON", "true")
         buildConfigField("boolean", "UPDATE_ON", "true")
     }
